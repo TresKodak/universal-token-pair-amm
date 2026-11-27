@@ -1,0 +1,15 @@
+[package]
+name = "amm-math"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Hardened no_std integer math, Token-2022 TransferFeeConfig, and native atomic Zap solver for Universal Solana Token-Pairing AMM"
+
+[features]
+default = []
+std = []
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "=1.12.0"

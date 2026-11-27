@@ -1,0 +1,14 @@
+[package]
+name = "emergency-exit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sovereign non-custodial direct-RPC LP withdrawal and SIMD-0437 rent sweep CLI"
+
+[[bin]]
+name = "emergency-exit"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }

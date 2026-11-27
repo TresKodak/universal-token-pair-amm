@@ -1,0 +1,9 @@
+[package]
+name = "econ-bench"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Reproducible direct-pair economic benchmarks, liquidity fragmentation crossover solver, multi-curve IL suite, atomic Zap verifier, and Jupiter Metis survival gauge"
+
+[dependencies]
+amm-math = { path = "../amm-math", features = ["std"] }

@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+# Reproducible Solana SBF & solana-verify build pipeline (Blueprint Sections 5.2 & 6.1)
+ARG SOLANA_VERIFY_IMAGE=solanafoundation/solana-verifiable-build:2.1.22
+FROM ${SOLANA_VERIFY_IMAGE} AS builder
+
+ARG SOLANA_VERIFY_VERSION=0.4.12
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=UTC \
+    LC_ALL=C.UTF-8 \
+    LANG=C.UTF-8 \
+    SOURCE_DATE_EPOCH=1700000000 \
+    CARGO_INCREMENTAL=0 \
+    CARGO_TERM_COLOR=always
+
+WORKDIR /workspace
+
+# Ensure solana-verify CLI is available at a pinned version for deterministic program hash calculation
+RUN command -v solana-verify >/dev/null 2>&1 || \
+    cargo install solana-verify --version "=${SOLANA_VERIFY_VERSION}" --locked
+
+# Copy strictly version-controlled Rust manifests, lockfile, and workspace crates (never secrets/keypairs)
+COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
+COPY programs ./programs
+COPY crates ./crates
+COPY cli ./cli
+COPY tests ./tests
+
+# Compile reproducible SBF binaries against the committed Cargo.lock
+RUN mkdir -p /workspace/target/deploy && \
+    cargo-build-sbf \
+      --manifest-path programs/universal-amm/Cargo.toml \
+      --sbf-out-dir /workspace/target/deploy \
+      -- --locked && \
+    cargo-build-sbf \
+      --manifest-path programs/lp-escrow/Cargo.toml \
+      --sbf-out-dir /workspace/target/deploy \
+      -- --locked && \
+    cd /workspace/target/deploy && \
+    sha256sum universal_amm.so lp_escrow.so > SHA256SUMS && \
+    { \
+      echo "universal_amm.so $(solana-verify get-executable-hash universal_amm.so)"; \
+      echo "lp_escrow.so $(solana-verify get-executable-hash lp_escrow.so)"; \
+    } > SOLANA_VERIFY_HASHES.txt && \
+    cat SHA256SUMS SOLANA_VERIFY_HASHES.txt
+
+CMD ["sh", "-c", "cat /workspace/target/deploy/SHA256SUMS /workspace/target/deploy/SOLANA_VERIFY_HASHES.txt"]

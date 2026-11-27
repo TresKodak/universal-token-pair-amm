@@ -1,0 +1,187 @@
+name: CI & Security Audit Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SOLANA_VERSION: 2.1.22
+
+jobs:
+  supply-chain-audit:
+    name: Pinning, Secret Hygiene & Vulnerability Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify zero committed keypairs, .env secrets, or build artifacts
+        run: |
+          set -euo pipefail
+          FORBIDDEN="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.keypair\.json$|^target/|^node_modules/' | grep -vE '(^|/)\.env\.example$' || true)"
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Forbidden secret, keypair, or build artifact tracked in git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          test -f Cargo.lock
+          test -f package-lock.json
+
+      - name: Verify exact npm dependency version pinning (Blueprint Section 6.3)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check package.json manifests for unpinned semver ranges
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const manifests = [
+              "package.json",
+              "packages/sdk/package.json",
+              "services/indexer/package.json",
+              "services/api/package.json",
+              "apps/web/package.json",
+            ];
+            const fields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+            const exactSemver = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+            for (const rel of manifests) {
+              const pkg = JSON.parse(fs.readFileSync(path.resolve(rel), "utf8"));
+              for (const field of fields) {
+                for (const [name, spec] of Object.entries(pkg[field] ?? {})) {
+                  if (!exactSemver.test(String(spec))) {
+                    throw new Error(`${rel} -> ${field}.${name} must use an exact pinned version, found "${spec}"`);
+                  }
+                }
+              }
+            }
+            console.log("All npm manifests enforce exact version pinning.");
+          '
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Run cargo audit against Cargo.lock
+        run: cargo audit --deny warnings
+
+      - name: Install locked npm dependencies and run npm audit
+        run: |
+          npm ci
+          npm audit --audit-level=low
+
+  rust-sbf-litesvm:
+    name: Rust Workspace, SBF Build & LiteSVM Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
+
+      - name: Install Agave / Solana SBF CLI v${{ env.SOLANA_VERSION }}
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints across workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Check workspace compilation (--locked)
+        run: cargo check --workspace --locked
+
+      - name: Verify pure no_std build on amm-math (when present)
+        run: |
+          if [ -f crates/amm-math/Cargo.toml ]; then
+            cargo build -p amm-math --no-default-features --locked
+          fi
+
+      - name: Build SBF on-chain programs (universal-amm & lp-escrow)
+        run: |
+          cargo-build-sbf --manifest-path programs/universal-amm/Cargo.toml -- --locked
+          cargo-build-sbf --manifest-path programs/lp-escrow/Cargo.toml -- --locked
+
+      - name: Run workspace unit and LiteSVM SBF integration tests
+        run: cargo test --workspace --locked
+
+  typescript-workspaces:
+    name: TypeScript SDK, Indexer, API & Web Workspaces
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Clean install locked workspace dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Build all workspaces
+        run: npm run build
+
+      - name: Run workspace smoke & unit test suites
+        run: npm test --workspaces
+
+  solana-verify-reproducible:
+    name: Reproducible solana-verify SBF Hash Gate
+    runs-on: ubuntu-latest
+    needs: [supply-chain-audit, rust-sbf-litesvm]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build reproducible SBF artifacts via Dockerfile.solana-verify
+        run: |
+          docker build -f Dockerfile.solana-verify -t universal-pair-verify:ci .
+          CID="$(docker create universal-pair-verify:ci)"
+          mkdir -p artifacts/verifiable-deploy
+          docker cp "${CID}:/workspace/target/deploy/universal_amm.so" artifacts/verifiable-deploy/
+          docker cp "${CID}:/workspace/target/deploy/lp_escrow.so" artifacts/verifiable-deploy/
+          docker cp "${CID}:/workspace/target/deploy/SHA256SUMS" artifacts/verifiable-deploy/
+          docker cp "${CID}:/workspace/target/deploy/SOLANA_VERIFY_HASHES.txt" artifacts/verifiable-deploy/
+          docker rm -v "${CID}"
+          cat artifacts/verifiable-deploy/SHA256SUMS
+          cat artifacts/verifiable-deploy/SOLANA_VERIFY_HASHES.txt
+
+      - name: Upload verifiable SBF artifacts and hashes
+        uses: actions/upload-artifact@v4
+        with:
+          name: solana-verify-artifacts
+          path: artifacts/verifiable-deploy/
+          if-no-files-found: error

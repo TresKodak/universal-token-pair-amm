@@ -1,0 +1,21 @@
+[package]
+name = "universal-amm-litesvm-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.86"
+publish = false
+description = "LiteSVM integration and SBF execution smoke tests for Universal AMM"
+
+[dependencies]
+litesvm = { workspace = true }
+lp-escrow = { path = "../../programs/lp-escrow", features = ["no-entrypoint"] }
+solana-address = { workspace = true }
+solana-instruction = { workspace = true }
+solana-instruction-error = { workspace = true }
+solana-keypair = { workspace = true }
+solana-native-token = { workspace = true }
+solana-signer = { workspace = true }
+solana-transaction = { workspace = true }
+solana-transaction-error = { workspace = true }
+universal-amm = { path = "../../programs/universal-amm", features = ["no-entrypoint"] }

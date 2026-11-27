@@ -1,0 +1,16 @@
+[package]
+name = "amm-abi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+license = "Apache-2.0"
+repository = "https://github.com/universal-pair/pair"
+description = "Zero-dependency no_std versioned account layouts, status bitmasks, PDA seeds, instruction payloads, emit_cpi! wire events, and error codes for Universal Solana Token-Pairing AMM"
+
+[features]
+default = []
+std = []
+
+[dependencies]
+
+[dev-dependencies]
