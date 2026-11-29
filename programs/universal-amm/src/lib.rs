@@ -1,39 +1,39 @@
-//! Zero-copy `no_std` Pinocchio SBF program entrypoint stub for Universal AMM (M1 scaffold).
+//! Zero-copy `#![no_std]` Pinocchio SBF Universal AMM engine (`TRE-25`).
 //!
-//! Architecture invariants from Blueprint Section 2.1:
-//! - `lazy_program_entrypoint!`, `no_allocator!`, and `nostd_panic_handler!` for minimal CU & `.so` size
-//! - Pool-local fee & TWAP state (zero shared global writable accounts under SIMD-0286 12M CU cap)
-//! - Granular `u8` status bitmask so emergency halts never freeze LP withdrawals
+//! Architecture invariants:
+//! - `lazy_program_entrypoint!`, `no_allocator!`, and `nostd_panic_handler!`
+//! - Zero shared global write locks on hot paths (SIMD-0286)
+//! - Dynamic `Rent::get()?.minimum_balance(data_len)` across all allocations (SIMD-0437)
+//! - Sovereign `Withdraw` unconditionally permitted under `STATUS_EMERGENCY_WITHDRAW_ONLY` (`0x08`)
 
 #![no_std]
 
 #[cfg(all(feature = "no-entrypoint", not(target_os = "solana")))]
 extern crate std;
+#[cfg(all(test, not(feature = "no-entrypoint"), not(target_os = "solana")))]
+extern crate std;
 
-use pinocchio::{
-    entrypoint::InstructionContext, msg, program_error::ProgramError, pubkey::Pubkey, ProgramResult,
+pub mod cpi;
+pub mod entrypoint;
+pub mod error;
+pub mod events;
+pub mod firewall;
+pub mod instructions;
+pub mod state;
+
+pub use amm_abi::{
+    PoolStatus, STATUS_DISABLE_DEPOSIT, STATUS_DISABLE_SWAP, STATUS_DISABLE_WITHDRAW,
+    STATUS_EMERGENCY_WITHDRAW_ONLY, UNIVERSAL_AMM_PROGRAM_ID,
 };
+use pinocchio::pubkey::Pubkey;
 
+#[cfg(not(feature = "no-entrypoint"))]
+use entrypoint::process_instruction;
 #[cfg(not(feature = "no-entrypoint"))]
 use pinocchio::{lazy_program_entrypoint, no_allocator, nostd_panic_handler};
 
 /// Canonical 32-byte program identifier for `universal-amm`.
-pub const ID: Pubkey = [
-    0x0d, 0x91, 0x55, 0x41, 0x4d, 0x4d, 0x00, 0x01, 0x55, 0x6e, 0x69, 0x76, 0x65, 0x72, 0x73, 0x61,
-    0x6c, 0x50, 0x61, 0x69, 0x72, 0x45, 0x6e, 0x67, 0x69, 0x6e, 0x65, 0x56, 0x31, 0x00, 0x00, 0x01,
-];
-
-/// Health / smoke-check instruction discriminator used by LiteSVM integration verification.
-pub const IX_PING: u8 = 0x00;
-
-/// PoolState status bit 0: deposits disabled.
-pub const STATUS_DISABLE_DEPOSITS: u8 = 1 << 0;
-/// PoolState status bit 1: withdrawals disabled.
-pub const STATUS_DISABLE_WITHDRAWALS: u8 = 1 << 1;
-/// PoolState status bit 2: swaps and zaps disabled.
-pub const STATUS_DISABLE_SWAPS: u8 = 1 << 2;
-/// PoolState status bit 3: emergency withdraw-only circuit breaker.
-pub const STATUS_EMERGENCY_WITHDRAW_ONLY: u8 = 1 << 3;
+pub const ID: Pubkey = UNIVERSAL_AMM_PROGRAM_ID;
 
 #[cfg(not(feature = "no-entrypoint"))]
 lazy_program_entrypoint!(process_instruction);
@@ -45,72 +45,76 @@ nostd_panic_handler!();
 /// Returns whether LP withdrawals remain permitted for a given `PoolState` status bitmask.
 #[inline(always)]
 pub const fn withdrawals_permitted(status: u8) -> bool {
-    if (status & STATUS_EMERGENCY_WITHDRAW_ONLY) != 0 {
-        return true;
-    }
-    (status & STATUS_DISABLE_WITHDRAWALS) == 0
-}
-
-/// Dispatches raw zero-copy SBF instructions via Pinocchio `InstructionContext`.
-pub fn process_instruction(mut context: InstructionContext) -> ProgramResult {
-    while context.remaining() > 0 {
-        let _ = context.next_account()?;
-    }
-
-    let program_id = context.program_id()?;
-    if program_id != &ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
-
-    let instruction_data = context.instruction_data()?;
-    dispatch_opcode(instruction_data)
-}
-
-/// Validates and dispatches instruction opcode bytes.
-#[inline]
-pub fn dispatch_opcode(instruction_data: &[u8]) -> ProgramResult {
-    let (&opcode, _payload) = instruction_data
-        .split_first()
-        .ok_or(ProgramError::InvalidInstructionData)?;
-
-    match opcode {
-        IX_PING => {
-            msg!("universal-amm: ping ok");
-            Ok(())
-        }
-        _ => Err(ProgramError::InvalidInstructionData),
-    }
+    PoolStatus::from_raw_unchecked(status).can_withdraw()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use amm_abi::{
+        decode_instruction, AmmInstruction, ProtocolError, IX_INITIALIZE,
+        IX_INITIALIZE_AMM_CONFIG,
+    };
+    use pinocchio::program_error::ProgramError;
 
     #[test]
-    fn ping_opcode_dispatches_cleanly() {
-        assert_eq!(dispatch_opcode(&[IX_PING]), Ok(()));
+    fn empty_or_unknown_opcode_fails_with_6000() {
+        assert_eq!(
+            entrypoint::dispatch(&[], &[]),
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidInstructionDiscriminant.code()
+            ))
+        );
+        assert_eq!(
+            entrypoint::dispatch(&[], &[0xff]),
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidInstructionDiscriminant.code()
+            ))
+        );
     }
 
     #[test]
-    fn empty_or_unknown_opcode_fails_deterministically() {
-        assert_eq!(
-            dispatch_opcode(&[]),
-            Err(ProgramError::InvalidInstructionData)
-        );
-        assert_eq!(
-            dispatch_opcode(&[0xff]),
-            Err(ProgramError::InvalidInstructionData)
-        );
+    fn zap_and_reclaim_stubs_return_invalid_discriminant_6000() {
+        let zap_in = amm_abi::ZapInIx::new(0, 100, 1).encode();
+        let zap_out = amm_abi::ZapOutIx::new(0, 100, 1).encode();
+        let reclaim = amm_abi::CollectExcessLamportsIx::new(0).encode();
+
+        let expected = Err(ProgramError::Custom(
+            ProtocolError::InvalidInstructionDiscriminant.code(),
+        ));
+        assert_eq!(entrypoint::dispatch(&[], &zap_in), expected);
+        assert_eq!(entrypoint::dispatch(&[], &zap_out), expected);
+        assert_eq!(entrypoint::dispatch(&[], &reclaim), expected);
     }
 
     #[test]
     fn emergency_withdraw_only_preserves_lp_exit_right() {
-        let halted = STATUS_DISABLE_DEPOSITS
-            | STATUS_DISABLE_SWAPS
-            | STATUS_DISABLE_WITHDRAWALS
+        let halted = STATUS_DISABLE_DEPOSIT
+            | STATUS_DISABLE_SWAP
+            | STATUS_DISABLE_WITHDRAW
             | STATUS_EMERGENCY_WITHDRAW_ONLY;
         assert!(withdrawals_permitted(halted));
-        assert!(!withdrawals_permitted(STATUS_DISABLE_WITHDRAWALS));
+        assert!(!withdrawals_permitted(STATUS_DISABLE_WITHDRAW));
         assert!(withdrawals_permitted(0));
+    }
+
+    #[test]
+    fn opcode_00_is_initialize_and_0c_is_amm_config() {
+        let init_bytes = amm_abi::InitializeIx::new(0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000, 10_000, 0)
+            .encode();
+        assert_eq!(init_bytes[0], IX_INITIALIZE);
+        assert!(matches!(
+            decode_instruction(&init_bytes),
+            Ok(AmmInstruction::Initialize(_))
+        ));
+
+        let cfg_bytes =
+            amm_abi::InitializeAmmConfigIx::new(0, 0, 2_500, 120_000, 80_000, 5_000, 200_000, 1, 0)
+                .encode();
+        assert_eq!(cfg_bytes[0], IX_INITIALIZE_AMM_CONFIG);
+        assert!(matches!(
+            decode_instruction(&cfg_bytes),
+            Ok(AmmInstruction::InitializeAmmConfig(_))
+        ));
     }
 }
