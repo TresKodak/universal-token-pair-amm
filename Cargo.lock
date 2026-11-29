@@ -1669,6 +1669,8 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lp-escrow"
 version = "0.1.0"
 dependencies = [
+ "amm-abi",
+ "amm-math",
  "pinocchio",
 ]
 
@@ -3905,6 +3907,8 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "universal-amm"
 version = "0.1.0"
 dependencies = [
+ "amm-abi",
+ "amm-math",
  "pinocchio",
 ]
 
@@ -3912,14 +3916,21 @@ dependencies = [
 name = "universal-amm-litesvm-tests"
 version = "0.1.0"
 dependencies = [
+ "amm-abi",
+ "amm-math",
  "litesvm",
  "lp-escrow",
+ "solana-account",
  "solana-address 2.9.0",
+ "solana-clock",
  "solana-instruction",
  "solana-instruction-error",
  "solana-keypair",
+ "solana-message",
  "solana-native-token",
+ "solana-rent",
  "solana-signer",
+ "solana-system-interface 3.0.0",
  "solana-transaction",
  "solana-transaction-error",
  "universal-amm",
