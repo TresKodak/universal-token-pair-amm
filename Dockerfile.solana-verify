@@ -1,20 +1,33 @@
 # syntax=docker/dockerfile:1.7
 # Reproducible Solana SBF & solana-verify build pipeline (Blueprint Sections 5.2 & 6.1)
-ARG SOLANA_VERIFY_IMAGE=solanafoundation/solana-verifiable-build:2.1.21
-FROM ${SOLANA_VERIFY_IMAGE} AS builder
+ARG RUST_BUILDER_IMAGE=rust:1.93.0-bookworm
+FROM ${RUST_BUILDER_IMAGE} AS builder
+
+ARG SOLANA_VERSION=2.1.21
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=UTC \
     LC_ALL=C.UTF-8 \
     LANG=C.UTF-8 \
+    HOME=/root \
+    PATH="/root/.local/share/solana/install/active_release/bin:${PATH}" \
     SOURCE_DATE_EPOCH=1700000000 \
     CARGO_INCREMENTAL=0 \
     CARGO_TERM_COLOR=always
 
 WORKDIR /workspace
 
+# Install pinned Agave / Solana SBF toolchain v2.1.21 fail-fast inside the Rust 1.93.0 builder
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends bzip2 ca-certificates curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    INSTALL_SCRIPT="$(curl -sSfL "https://release.anza.xyz/v${SOLANA_VERSION}/install")"; \
+    sh -c "${INSTALL_SCRIPT}"; \
+    cargo-build-sbf --version
+
 # Copy strictly version-controlled Rust manifests, lockfile, and workspace crates (never secrets/keypairs).
-# Deliberately omit rust-toolchain.toml so the verifiable image's pinned toolchain is preserved.
+# Deliberately omit rust-toolchain.toml so the pinned rust:1.93.0-bookworm builder toolchain is preserved.
 COPY Cargo.toml Cargo.lock ./
 COPY programs ./programs
 COPY crates ./crates
