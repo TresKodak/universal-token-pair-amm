@@ -179,6 +179,16 @@ jobs:
         run: |
           set -euo pipefail
           docker build -f Dockerfile.solana-verify -t universal-pair-verify:ci .
+          if docker run --rm --entrypoint /bin/sh universal-pair-verify:ci -eu -c '
+            fake_verify() { printf "d33321c2fc4581621b67bf5ab7d6b7c09097a7383971737078df5a4346addd18\n"; return 1; }
+            RAW_HASH="$(fake_verify)"
+            HASH="$(printf "%s" "${RAW_HASH}" | tr -d "\r\n")"
+            printf "%s\n" "${HASH}" | grep -Eq "^[0-9a-f]{64}$"
+          '; then
+            echo "::error::Verifier exit-status negative check unexpectedly passed!"
+            exit 1
+          fi
+          echo "Verified standalone capture inside /bin/sh -eu fails closed on nonzero verifier exit even with well-formed hash stdout."
           CID="$(docker create universal-pair-verify:ci)"
           trap 'docker rm -v "${CID}" >/dev/null 2>&1 || true' EXIT
           mkdir -p artifacts/verifiable-deploy

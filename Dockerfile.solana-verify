@@ -75,8 +75,10 @@ COPY --from=builder /workspace/target/deploy /workspace/target/deploy
 
 RUN set -eu; \
     sha256sum -c SHA256SUMS; \
-    HASH_AMM="$(solana-verify get-executable-hash universal_amm.so | tr -d '\r\n')"; \
-    HASH_ESCROW="$(solana-verify get-executable-hash lp_escrow.so | tr -d '\r\n')"; \
+    RAW_HASH_AMM="$(solana-verify get-executable-hash universal_amm.so)"; \
+    RAW_HASH_ESCROW="$(solana-verify get-executable-hash lp_escrow.so)"; \
+    HASH_AMM="$(printf '%s' "${RAW_HASH_AMM}" | tr -d '\r\n')"; \
+    HASH_ESCROW="$(printf '%s' "${RAW_HASH_ESCROW}" | tr -d '\r\n')"; \
     printf '%s\n' "${HASH_AMM}" | grep -Eq '^[0-9a-f]{64}$' || { \
       echo "ERROR: Invalid solana-verify hash for universal_amm.so: '${HASH_AMM}'" >&2; \
       exit 1; \
