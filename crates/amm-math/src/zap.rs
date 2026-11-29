@@ -211,8 +211,116 @@ fn solve_zap_in_swap_amount_with_buckets(
     root.try_sub(subtrahend)?.try_div(denom)?.as_u64()
 }
 
+enum SplitEval {
+    SwapDust(MathError),
+    Evaluated {
+        lp_from_in: u128,
+        lp_from_paired: u128,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_zap_in_split(
+    swap_amount: u64,
+    amount_in_total: u64,
+    inbound_transfer_fee: u64,
+    net_amount_in: u64,
+    reserve_in: u64,
+    reserve_out: u64,
+    lp_supply: u64,
+    fee_config: &FeeConfig,
+    best: &mut Option<ZapInResult>,
+) -> Result<SplitEval, MathError> {
+    let virtual_swap = match swap_base_input(swap_amount, reserve_in, reserve_out, fee_config) {
+        Ok(swap) => swap,
+        Err(e @ (MathError::InsufficientInputAmount | MathError::ZeroSwapOutput)) => {
+            return Ok(SplitEval::SwapDust(e));
+        }
+        Err(e) => return Err(e),
+    };
+
+    let virtual_paired_out = virtual_swap.amount_out;
+    let remaining_deposit_in = net_amount_in
+        .checked_sub(swap_amount)
+        .ok_or(MathError::Underflow)?;
+
+    let lp_from_in = mul_div_floor(
+        remaining_deposit_in as u128,
+        lp_supply as u128,
+        virtual_swap.new_reserve_in as u128,
+    )?;
+    let lp_from_paired = mul_div_floor(
+        virtual_paired_out as u128,
+        lp_supply as u128,
+        virtual_swap.new_reserve_out as u128,
+    )?;
+
+    let lp_minted =
+        u64::try_from(lp_from_in.min(lp_from_paired)).map_err(|_| MathError::Overflow)?;
+    if lp_minted == 0 {
+        return Ok(SplitEval::Evaluated {
+            lp_from_in,
+            lp_from_paired,
+        });
+    }
+
+    // All of remaining_deposit_in stays in Vault A / effective reserve_in, and all of
+    // virtual_paired_out stays in Vault B (virtual_swap.new_reserve_out + virtual_paired_out == reserve_out).
+    let new_reserve_in = virtual_swap
+        .new_reserve_in
+        .checked_add(remaining_deposit_in)
+        .ok_or(MathError::Overflow)?;
+    let new_reserve_out = reserve_out;
+    let new_lp_supply = lp_supply
+        .checked_add(lp_minted)
+        .ok_or(MathError::Overflow)?;
+
+    if assert_lp_value_non_decreasing(
+        reserve_in,
+        reserve_out,
+        lp_supply,
+        new_reserve_in,
+        new_reserve_out,
+        new_lp_supply,
+    )
+    .is_ok()
+    {
+        let replace = match best {
+            None => true,
+            Some(prev) => {
+                lp_minted > prev.lp_minted
+                    || (lp_minted == prev.lp_minted && swap_amount < prev.swap_amount)
+            }
+        };
+        if replace {
+            *best = Some(ZapInResult {
+                amount_in_total,
+                inbound_transfer_fee,
+                net_amount_in,
+                swap_amount,
+                virtual_paired_out,
+                remaining_deposit_in,
+                lp_minted,
+                virtual_swap,
+                new_reserve_in,
+                new_reserve_out,
+                new_lp_supply,
+            });
+        }
+    }
+
+    Ok(SplitEval::Evaluated {
+        lp_from_in,
+        lp_from_paired,
+    })
+}
+
 /// Executes a single-transfer Native Atomic Zap-In for supplying `amount_in_total` of one
 /// token into `(reserve_in, reserve_out, lp_supply)` with pool `fee_config` and `inbound_tax`.
+///
+/// Uses the closed-form `U256` continuous solution `s*` as the initial seed and refines it
+/// over exact integer `swap_base_input` + `mul_div_floor` LP settlement to return the
+/// integer-optimal split maximizing `lp_minted` (ties broken in favor of smaller `swap_amount`).
 ///
 /// Guarantee: Vault B is never touched (`new_reserve_out == reserve_out`), all rounding favors
 /// the pool (`floor` virtual swap output, `floor` minted LP shares, all residual dust retained
@@ -243,72 +351,110 @@ pub fn solve_zap_in(
         .checked_add(net_amount_in)
         .ok_or(MathError::Overflow)?;
 
-    let mut swap_amount =
-        solve_zap_in_swap_amount_with_buckets(reserve_in, net_amount_in, fee_config)?;
-    // On extreme (0, 9) decimal-mismatch micro-zaps where continuous s* is in (0, 1) and
-    // floors to 0 while net_amount_in >= 2, promote to 1 base unit so virtual swap proceeds.
-    if swap_amount == 0 {
-        swap_amount = 1;
+    let max_swap = net_amount_in - 1;
+    let seed = solve_zap_in_swap_amount_with_buckets(reserve_in, net_amount_in, fee_config)?
+        .clamp(1, max_swap);
+
+    let mut best: Option<ZapInResult> = None;
+    let mut any_swap_succeeded = false;
+    let mut last_dust_err = MathError::ZeroLiquidityMinted;
+
+    let mut eval_and_record = |s: u64| -> Result<(bool, bool), MathError> {
+        let eval = evaluate_zap_in_split(
+            s,
+            amount_in_total,
+            inbound_transfer_fee,
+            net_amount_in,
+            reserve_in,
+            reserve_out,
+            lp_supply,
+            fee_config,
+            &mut best,
+        )?;
+        match eval {
+            SplitEval::SwapDust(e) => {
+                last_dust_err = e;
+                Ok((false, false))
+            }
+            SplitEval::Evaluated {
+                lp_from_in,
+                lp_from_paired,
+            } => {
+                any_swap_succeeded = true;
+                Ok((true, lp_from_paired >= lp_from_in))
+            }
+        }
+    };
+
+    // Bracket the unimodal discrete crossing point (smallest `s` with `lp_from_paired >= lp_from_in`)
+    // exponentially from the continuous `U256` seed, then binary search.
+    let (_, seed_crossed) = eval_and_record(seed)?;
+    let (mut lo, mut hi) = if seed_crossed {
+        let mut cur_hi = seed;
+        let mut cur_lo = 1u64;
+        let mut step = 1u64;
+        while cur_hi > 1 {
+            let probe = cur_hi.saturating_sub(step).max(1);
+            let (_, crossed) = eval_and_record(probe)?;
+            if !crossed {
+                cur_lo = probe.saturating_add(1).min(cur_hi);
+                break;
+            }
+            cur_hi = probe;
+            if probe == 1 {
+                cur_lo = 1;
+                break;
+            }
+            step = step.saturating_mul(2);
+        }
+        (cur_lo, cur_hi)
+    } else {
+        let mut cur_lo = seed.saturating_add(1).min(max_swap);
+        let mut cur_hi = max_swap;
+        let mut step = 1u64;
+        let mut cur = seed;
+        while cur < max_swap {
+            let probe = cur.saturating_add(step).min(max_swap);
+            let (_, crossed) = eval_and_record(probe)?;
+            if crossed {
+                cur_hi = probe;
+                break;
+            }
+            cur = probe;
+            cur_lo = cur.saturating_add(1).min(max_swap);
+            if probe == max_swap {
+                break;
+            }
+            step = step.saturating_mul(2);
+        }
+        (cur_lo, cur_hi)
+    };
+
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let (_, crossed) = eval_and_record(mid)?;
+        if crossed {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
     }
-    if swap_amount >= net_amount_in {
-        swap_amount = net_amount_in - 1;
+    let s_cross = lo;
+
+    // Inspect local integer neighborhoods around `s_cross` and `seed` to guarantee exact
+    // global integer optimality even across 1-unit fee-step boundaries.
+    for center in [s_cross, seed] {
+        let win_lo = center.saturating_sub(4).max(1);
+        let win_hi = center.saturating_add(4).min(max_swap);
+        for cand in win_lo..=win_hi {
+            let _ = eval_and_record(cand)?;
+        }
     }
 
-    let virtual_swap = swap_base_input(swap_amount, reserve_in, reserve_out, fee_config)?;
-    let virtual_paired_out = virtual_swap.amount_out;
-    let remaining_deposit_in = net_amount_in
-        .checked_sub(swap_amount)
-        .ok_or(MathError::Underflow)?;
-
-    let lp_from_in = mul_div_floor(
-        remaining_deposit_in as u128,
-        lp_supply as u128,
-        virtual_swap.new_reserve_in as u128,
-    )?;
-    let lp_from_paired = mul_div_floor(
-        virtual_paired_out as u128,
-        lp_supply as u128,
-        virtual_swap.new_reserve_out as u128,
-    )?;
-
-    let lp_minted =
-        u64::try_from(lp_from_in.min(lp_from_paired)).map_err(|_| MathError::Overflow)?;
-    if lp_minted == 0 {
-        return Err(MathError::ZeroLiquidityMinted);
-    }
-
-    // All of remaining_deposit_in stays in Vault A / effective reserve_in, and all of
-    // virtual_paired_out stays in Vault B (virtual_swap.new_reserve_out + virtual_paired_out == reserve_out).
-    let new_reserve_in = virtual_swap
-        .new_reserve_in
-        .checked_add(remaining_deposit_in)
-        .ok_or(MathError::Overflow)?;
-    let new_reserve_out = reserve_out;
-    let new_lp_supply = lp_supply
-        .checked_add(lp_minted)
-        .ok_or(MathError::Overflow)?;
-
-    assert_lp_value_non_decreasing(
-        reserve_in,
-        reserve_out,
-        lp_supply,
-        new_reserve_in,
-        new_reserve_out,
-        new_lp_supply,
-    )?;
-
-    Ok(ZapInResult {
-        amount_in_total,
-        inbound_transfer_fee,
-        net_amount_in,
-        swap_amount,
-        virtual_paired_out,
-        remaining_deposit_in,
-        lp_minted,
-        virtual_swap,
-        new_reserve_in,
-        new_reserve_out,
-        new_lp_supply,
+    best.ok_or(if any_swap_succeeded {
+        MathError::ZeroLiquidityMinted
+    } else {
+        last_dust_err
     })
 }
 

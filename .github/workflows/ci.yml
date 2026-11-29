@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SOLANA_VERSION: 2.1.22
+  SOLANA_VERSION: 3.1.14
 
 jobs:
   supply-chain-audit:
@@ -107,8 +107,11 @@ jobs:
 
       - name: Install Agave / Solana SBF CLI v${{ env.SOLANA_VERSION }}
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)"
+          set -euo pipefail
+          INSTALL_SCRIPT="$(curl -sSfL "https://release.anza.xyz/v${SOLANA_VERSION}/install")"
+          sh -c "$INSTALL_SCRIPT"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/share/solana/install/active_release/bin/cargo-build-sbf" --version
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -119,11 +122,10 @@ jobs:
       - name: Check workspace compilation (--locked)
         run: cargo check --workspace --locked
 
-      - name: Verify pure no_std build on amm-math (when present)
+      - name: Verify pure no_std build on amm-math and amm-abi
         run: |
-          if [ -f crates/amm-math/Cargo.toml ]; then
-            cargo build -p amm-math --no-default-features --locked
-          fi
+          cargo build -p amm-math --no-default-features --locked
+          cargo build -p amm-abi --no-default-features --locked
 
       - name: Build SBF on-chain programs (universal-amm & lp-escrow)
         run: |
@@ -168,14 +170,19 @@ jobs:
 
       - name: Build reproducible SBF artifacts via Dockerfile.solana-verify
         run: |
+          set -euo pipefail
           docker build -f Dockerfile.solana-verify -t universal-pair-verify:ci .
           CID="$(docker create universal-pair-verify:ci)"
+          trap 'docker rm -v "${CID}" >/dev/null 2>&1 || true' EXIT
           mkdir -p artifacts/verifiable-deploy
           docker cp "${CID}:/workspace/target/deploy/universal_amm.so" artifacts/verifiable-deploy/
           docker cp "${CID}:/workspace/target/deploy/lp_escrow.so" artifacts/verifiable-deploy/
           docker cp "${CID}:/workspace/target/deploy/SHA256SUMS" artifacts/verifiable-deploy/
           docker cp "${CID}:/workspace/target/deploy/SOLANA_VERIFY_HASHES.txt" artifacts/verifiable-deploy/
-          docker rm -v "${CID}"
+          test "$(wc -l < artifacts/verifiable-deploy/SOLANA_VERIFY_HASHES.txt)" -eq 2
+          grep -Eq '^universal_amm\.so [0-9a-f]{64}$' artifacts/verifiable-deploy/SOLANA_VERIFY_HASHES.txt
+          grep -Eq '^lp_escrow\.so [0-9a-f]{64}$' artifacts/verifiable-deploy/SOLANA_VERIFY_HASHES.txt
+          (cd artifacts/verifiable-deploy && sha256sum -c SHA256SUMS)
           cat artifacts/verifiable-deploy/SHA256SUMS
           cat artifacts/verifiable-deploy/SOLANA_VERIFY_HASHES.txt
 

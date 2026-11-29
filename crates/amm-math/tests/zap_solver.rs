@@ -129,6 +129,152 @@ fn test_zap_in_and_zap_out_decimal_mismatch_0_and_9() {
     assert!(zo.net_amount_out > 0);
 }
 
+/// Computes the exact LP minted for an explicit virtual swap split `s` (`0 < s < net_amount_in`),
+/// returning `None` if the split yields dust, 0 LP, or violates non-dilution.
+fn eval_explicit_zap_in_lp(
+    swap_amount: u64,
+    net_amount_in: u64,
+    reserve_in: u64,
+    reserve_out: u64,
+    lp_supply: u64,
+    fee_config: &FeeConfig,
+) -> Option<u64> {
+    if swap_amount == 0 || swap_amount >= net_amount_in {
+        return None;
+    }
+    let sw = swap_base_input(swap_amount, reserve_in, reserve_out, fee_config).ok()?;
+    let rem = net_amount_in.checked_sub(swap_amount)?;
+    let lp_from_in =
+        mul_div_floor(rem as u128, lp_supply as u128, sw.new_reserve_in as u128).ok()?;
+    let lp_from_paired = mul_div_floor(
+        sw.amount_out as u128,
+        lp_supply as u128,
+        sw.new_reserve_out as u128,
+    )
+    .ok()?;
+    let lp = u64::try_from(lp_from_in.min(lp_from_paired)).ok()?;
+    if lp == 0 {
+        return None;
+    }
+    let k_before = U256::from_u128((reserve_in as u128) * (reserve_out as u128));
+    let k_after = U256::from_u128(((sw.new_reserve_in + rem) as u128) * (reserve_out as u128));
+    let l_before_sq = U256::from_u128((lp_supply as u128) * (lp_supply as u128));
+    let l_after = lp_supply.checked_add(lp)?;
+    let l_after_sq = U256::from_u128((l_after as u128) * (l_after as u128));
+    if k_after.widening_mul(l_before_sq) < k_before.widening_mul(l_after_sq) {
+        return None;
+    }
+    Some(lp)
+}
+
+#[test]
+fn test_solve_zap_in_small_input_counterexample_optimal() {
+    // TRE-23 review counterexample: continuous s* ~ 4.99875 floors to 4, which yields only 3 LP,
+    // whereas discrete split s = 5 yields 4 LP (33% more LP on small discrete inputs).
+    let fee_cfg = FeeConfig::ZERO;
+    let tax = TransferFeeConfig::default();
+    let net_in = 10u64;
+    let r_in = 10_000u64;
+    let r_out = 10_000u64;
+    let lp_supply = 10_000u64;
+
+    assert_eq!(
+        eval_explicit_zap_in_lp(4, net_in, r_in, r_out, lp_supply, &fee_cfg),
+        Some(3)
+    );
+    assert_eq!(
+        eval_explicit_zap_in_lp(5, net_in, r_in, r_out, lp_supply, &fee_cfg),
+        Some(4)
+    );
+
+    let res = solve_zap_in(net_in, r_in, r_out, lp_supply, &fee_cfg, &tax).unwrap();
+    assert_eq!(res.swap_amount, 5);
+    assert_eq!(res.lp_minted, 4);
+}
+
+#[test]
+fn test_solve_zap_in_exhaustive_small_domain_optimality() {
+    // Exhaustively brute-force all candidate integer splits `1..net_amount_in` across varied
+    // reserves (symmetric, skewed, 0-vs-6 decimal mismatch), fee configs (zero + 1-unit minimums),
+    // and transfer taxes, verifying `solve_zap_in` always achieves the global discrete maximum.
+    let reserve_cases: &[(u64, u64, u64)] = &[
+        (10_000, 10_000, 10_000),
+        (5_000, 20_000, 10_000),
+        (2_500, 100_000, 15_000),
+        (10_000, 10_000_000_000, 316_227_766),
+        (100, 100_000, 3_162),
+    ];
+    let fee_cases = [
+        FeeConfig::ZERO,
+        FeeConfig::new(2_500, 0, 0, 0).unwrap(),
+        FeeConfig::new(2_000, 400, 100, 500).unwrap(),
+        FeeConfig::new(50_000, 10_000, 5_000, 10_000).unwrap(),
+    ];
+    let tax_cases = [
+        TransferFeeConfig::default(),
+        TransferFeeConfig::new(200, u64::MAX).unwrap(),
+    ];
+    let input_amounts: &[u64] = &[2, 3, 4, 5, 7, 9, 10, 11, 15, 23, 37, 64, 99, 120];
+
+    for &(r_in, r_out, lp_supply) in reserve_cases {
+        for fee_cfg in &fee_cases {
+            for tax in &tax_cases {
+                for &amount_in_total in input_amounts {
+                    let net_in = amm_math::calculate_net_received(amount_in_total, tax).unwrap();
+                    if net_in < 2 {
+                        assert!(solve_zap_in(
+                            amount_in_total,
+                            r_in,
+                            r_out,
+                            lp_supply,
+                            fee_cfg,
+                            tax
+                        )
+                        .is_err());
+                        continue;
+                    }
+
+                    let mut brute_best: Option<(u64, u64)> = None; // (lp_minted, swap_amount)
+                    for s in 1..net_in {
+                        if let Some(lp) =
+                            eval_explicit_zap_in_lp(s, net_in, r_in, r_out, lp_supply, fee_cfg)
+                        {
+                            let replace = match brute_best {
+                                None => true,
+                                Some((best_lp, _)) => lp > best_lp,
+                            };
+                            if replace {
+                                brute_best = Some((lp, s));
+                            }
+                        }
+                    }
+
+                    let actual =
+                        solve_zap_in(amount_in_total, r_in, r_out, lp_supply, fee_cfg, tax);
+                    match brute_best {
+                        None => assert!(
+                            actual.is_err(),
+                            "expected Err when no valid split exists for r=({r_in},{r_out}) in={amount_in_total}"
+                        ),
+                        Some((best_lp, best_s)) => {
+                            let res = actual.unwrap_or_else(|e| {
+                                panic!(
+                                    "solve_zap_in failed unexpectedly ({e:?}) when brute force found lp={best_lp} at s={best_s}"
+                                )
+                            });
+                            assert_eq!(
+                                res.lp_minted, best_lp,
+                                "sub-optimal lp_minted for r=({r_in},{r_out}) in={amount_in_total} fee={fee_cfg:?} tax={tax:?}: got lp={} (s={}) vs optimal lp={best_lp} (s={best_s})",
+                                res.lp_minted, res.swap_amount
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         failure_persistence: None,
@@ -161,8 +307,19 @@ proptest! {
                     trade_rate,
                     FEE_RATE_DENOMINATOR,
                 ).unwrap() as u64;
-                if raw_s > 0 && raw_s < res.net_amount_in {
-                    prop_assert_eq!(res.swap_amount, raw_s);
+                if let Some(raw_lp) = eval_explicit_zap_in_lp(
+                    raw_s, res.net_amount_in, r_a, r_b, lp_supply, &fee_cfg
+                ) {
+                    prop_assert!(res.lp_minted >= raw_lp);
+                }
+            }
+
+            // Local integer optimality check around chosen split:
+            for cand_s in [res.swap_amount.saturating_sub(1), res.swap_amount.saturating_add(1)] {
+                if let Some(neigh_lp) = eval_explicit_zap_in_lp(
+                    cand_s, res.net_amount_in, r_a, r_b, lp_supply, &fee_cfg
+                ) {
+                    prop_assert!(res.lp_minted >= neigh_lp);
                 }
             }
 

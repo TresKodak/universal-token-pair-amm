@@ -2,10 +2,12 @@ mod common;
 
 use common::{
     create_account_ix, create_spl_account, create_spl_mint, ix_approve_checked, ix_close_account,
-    ix_enable_cpi_guard, ix_get_account_data_size, ix_initialize_account3,
-    ix_initialize_immutable_owner, ix_initialize_mint2, ix_initialize_transfer_fee_config,
-    ix_mint_to_checked, ix_revoke, ix_sync_native, ix_transfer_checked, ix_unwrap_lamports,
-    ix_withdraw_excess_lamports, read_is_native, read_token_amount, seed_spl_native_mint, send_tx,
+    ix_enable_cpi_guard, ix_get_account_data_size, ix_harvest_withheld_tokens_to_mint,
+    ix_initialize_account3, ix_initialize_immutable_owner, ix_initialize_mint2,
+    ix_initialize_transfer_fee_config, ix_mint_to_checked, ix_revoke, ix_sync_native,
+    ix_transfer_checked, ix_transfer_checked_with_fee, ix_unwrap_lamports,
+    ix_withdraw_excess_lamports, read_account_withheld_amount, read_is_native,
+    read_mint_withheld_amount, read_token_amount, seed_spl_native_mint, send_tx,
     setup_svm_with_probe_program, tlv_contains_extension, transfer_lamports_ix,
     ACCOUNT_IMMUTABLE_OWNER_CPI_GUARD_LEN, ACCOUNT_IMMUTABLE_OWNER_LEN,
     ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN, BASE_ACCOUNT_LEN, EXT_CPI_GUARD, EXT_IMMUTABLE_OWNER,
@@ -829,5 +831,180 @@ fn probe_wsol_sync_native_disc_17_unwrap_lamports_disc_45_and_fallback() {
         sync_meta.compute_units_consumed,
         fallback_meta.compute_units_consumed,
         donated_lamports
+    );
+}
+
+#[test]
+fn probe_token_2022_transfer_checked_with_fee_and_harvest_withheld() {
+    let (mut svm, _program_id, payer) = setup_svm_with_probe_program();
+
+    // Token-2022 mint with 200 bps (2.00%) transfer fee, maximum_fee = 500_000 (6 decimals).
+    let (mint, vault_len) = create_transfer_fee_mint(&mut svm, &payer, 200, 500_000, 6);
+    let alice = create_t22_immutable_vault(
+        &mut svm,
+        &payer,
+        &mint.pubkey(),
+        &payer.pubkey(),
+        vault_len,
+        0,
+    );
+    let bob = create_t22_immutable_vault(
+        &mut svm,
+        &payer,
+        &mint.pubkey(),
+        &payer.pubkey(),
+        vault_len,
+        0,
+    );
+    let carol = create_t22_immutable_vault(
+        &mut svm,
+        &payer,
+        &mint.pubkey(),
+        &payer.pubkey(),
+        vault_len,
+        0,
+    );
+
+    send_tx(
+        &mut svm,
+        &payer,
+        &[],
+        &[ix_mint_to_checked(
+            &TOKEN_2022_ID,
+            &mint.pubkey(),
+            &alice.pubkey(),
+            &payer.pubkey(),
+            100_000_000,
+            6,
+        )],
+    );
+    assert_eq!(read_token_amount(&svm, &alice.pubkey()), 100_000_000);
+    assert_eq!(read_account_withheld_amount(&svm, &bob.pubkey()), 0);
+    assert_eq!(read_account_withheld_amount(&svm, &carol.pubkey()), 0);
+    assert_eq!(read_mint_withheld_amount(&svm, &mint.pubkey()), 0);
+
+    // 1. Uncapped explicit TransferCheckedWithFee (disc [26, 1]):
+    //    gross = 10_000_000 -> fee = 200_000 -> bob spendable = 9_800_000, bob withheld = 200_000.
+    let uncapped_meta = send_tx(
+        &mut svm,
+        &payer,
+        &[],
+        &[ix_transfer_checked_with_fee(
+            &alice.pubkey(),
+            &mint.pubkey(),
+            &bob.pubkey(),
+            &payer.pubkey(),
+            10_000_000,
+            6,
+            200_000,
+        )],
+    );
+    assert_eq!(read_token_amount(&svm, &alice.pubkey()), 90_000_000);
+    assert_eq!(read_token_amount(&svm, &bob.pubkey()), 9_800_000);
+    assert_eq!(read_account_withheld_amount(&svm, &bob.pubkey()), 200_000);
+    assert_eq!(read_mint_withheld_amount(&svm, &mint.pubkey()), 0);
+
+    // 2. Capped TransferCheckedWithFee + 1-unit dust ceil fee:
+    //    gross = 50_000_000 (2% = 1_000_000 -> capped at 500_000) -> carol spendable = 49_500_000, withheld = 500_000.
+    //    gross = 1 (ceil = 1) -> bob spendable stays 9_800_000, bob withheld = 200_001.
+    send_tx(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_transfer_checked_with_fee(
+                &alice.pubkey(),
+                &mint.pubkey(),
+                &carol.pubkey(),
+                &payer.pubkey(),
+                50_000_000,
+                6,
+                500_000,
+            ),
+            ix_transfer_checked_with_fee(
+                &alice.pubkey(),
+                &mint.pubkey(),
+                &bob.pubkey(),
+                &payer.pubkey(),
+                1,
+                6,
+                1,
+            ),
+        ],
+    );
+    assert_eq!(read_token_amount(&svm, &alice.pubkey()), 39_999_999);
+    assert_eq!(read_token_amount(&svm, &bob.pubkey()), 9_800_000);
+    assert_eq!(read_token_amount(&svm, &carol.pubkey()), 49_500_000);
+    assert_eq!(read_account_withheld_amount(&svm, &bob.pubkey()), 200_001);
+    assert_eq!(read_account_withheld_amount(&svm, &carol.pubkey()), 500_000);
+    assert_eq!(read_mint_withheld_amount(&svm, &mint.pubkey()), 0);
+
+    // 3. Negative fee-mismatch enforcement: off-by-1 expected fee MUST revert with Custom(32) (`FeeMismatch`) and mutate zero state.
+    for bad_fee in [199_999u64, 200_001u64] {
+        svm.expire_blockhash();
+        let tx = Transaction::new_signed_with_payer(
+            &[ix_transfer_checked_with_fee(
+                &alice.pubkey(),
+                &mint.pubkey(),
+                &bob.pubkey(),
+                &payer.pubkey(),
+                10_000_000,
+                6,
+                bad_fee,
+            )],
+            Some(&payer.pubkey()),
+            &[&payer],
+            svm.latest_blockhash(),
+        );
+        let err = svm
+            .send_transaction(tx)
+            .expect_err("TransferCheckedWithFee must revert when supplied fee != calculated fee");
+        assert_eq!(
+            err.err,
+            TransactionError::InstructionError(0, InstructionError::Custom(32)),
+            "expected Custom(32) TokenError::FeeMismatch for bad_fee={bad_fee}, got: {:?}",
+            err.err
+        );
+    }
+    assert_eq!(read_token_amount(&svm, &alice.pubkey()), 39_999_999);
+    assert_eq!(read_account_withheld_amount(&svm, &bob.pubkey()), 200_001);
+
+    // 4. Permissionless HarvestWithheldTokensToMint (disc [26, 4]) run by unrelated crank keypair:
+    //    Sweeps bob (200_001) + carol (500_000) -> mint withheld (700_001) with spendable balances untouched.
+    let crank = Keypair::new();
+    svm.airdrop(&crank.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let harvest_meta = send_tx(
+        &mut svm,
+        &crank,
+        &[],
+        &[ix_harvest_withheld_tokens_to_mint(
+            &mint.pubkey(),
+            &[&bob.pubkey(), &carol.pubkey()],
+        )],
+    );
+    assert_eq!(read_account_withheld_amount(&svm, &bob.pubkey()), 0);
+    assert_eq!(read_account_withheld_amount(&svm, &carol.pubkey()), 0);
+    assert_eq!(read_mint_withheld_amount(&svm, &mint.pubkey()), 700_001);
+    assert_eq!(read_token_amount(&svm, &alice.pubkey()), 39_999_999);
+    assert_eq!(read_token_amount(&svm, &bob.pubkey()), 9_800_000);
+    assert_eq!(read_token_amount(&svm, &carol.pubkey()), 49_500_000);
+
+    // Advance blockhash and re-harvest empty accounts as a safe idempotent no-op.
+    svm.expire_blockhash();
+    send_tx(
+        &mut svm,
+        &crank,
+        &[],
+        &[ix_harvest_withheld_tokens_to_mint(
+            &mint.pubkey(),
+            &[&bob.pubkey(), &carol.pubkey()],
+        )],
+    );
+    assert_eq!(read_mint_withheld_amount(&svm, &mint.pubkey()), 700_001);
+
+    eprintln!(
+        "[T22-26/1,4] TransferCheckedWithFee CU={}; HarvestWithheldTokensToMint (2 accts -> mint) CU={}, harvested=700001",
+        uncapped_meta.compute_units_consumed,
+        harvest_meta.compute_units_consumed
     );
 }

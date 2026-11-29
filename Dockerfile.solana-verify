@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # Reproducible Solana SBF & solana-verify build pipeline (Blueprint Sections 5.2 & 6.1)
-ARG SOLANA_VERIFY_IMAGE=solanafoundation/solana-verifiable-build:2.1.22
+ARG SOLANA_VERIFY_IMAGE=solanafoundation/solana-verifiable-build:3.1.14
 FROM ${SOLANA_VERIFY_IMAGE} AS builder
 
-ARG SOLANA_VERIFY_VERSION=0.4.12
+ARG SOLANA_VERIFY_VERSION=0.5.2
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=UTC \
@@ -20,28 +20,40 @@ RUN command -v solana-verify >/dev/null 2>&1 || \
     cargo install solana-verify --version "=${SOLANA_VERIFY_VERSION}" --locked
 
 # Copy strictly version-controlled Rust manifests, lockfile, and workspace crates (never secrets/keypairs)
-COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
+# Deliberately omit rust-toolchain.toml so the verifiable image's pinned toolchain is preserved.
+COPY Cargo.toml Cargo.lock ./
 COPY programs ./programs
 COPY crates ./crates
 COPY cli ./cli
 COPY tests ./tests
 
-# Compile reproducible SBF binaries against the committed Cargo.lock
-RUN mkdir -p /workspace/target/deploy && \
+# Compile reproducible SBF binaries against the committed Cargo.lock and extract validated hashes
+RUN set -eu; \
+    mkdir -p /workspace/target/deploy; \
     cargo-build-sbf \
       --manifest-path programs/universal-amm/Cargo.toml \
       --sbf-out-dir /workspace/target/deploy \
-      -- --locked && \
+      -- --locked; \
     cargo-build-sbf \
       --manifest-path programs/lp-escrow/Cargo.toml \
       --sbf-out-dir /workspace/target/deploy \
-      -- --locked && \
-    cd /workspace/target/deploy && \
-    sha256sum universal_amm.so lp_escrow.so > SHA256SUMS && \
+      -- --locked; \
+    cd /workspace/target/deploy; \
+    sha256sum universal_amm.so lp_escrow.so > SHA256SUMS; \
+    HASH_AMM="$(solana-verify get-executable-hash universal_amm.so | tr -d '\r\n')"; \
+    HASH_ESCROW="$(solana-verify get-executable-hash lp_escrow.so | tr -d '\r\n')"; \
+    printf '%s\n' "$HASH_AMM" | grep -Eq '^[0-9a-f]{64}$' || { \
+      echo "ERROR: Invalid solana-verify hash for universal_amm.so: '${HASH_AMM}'" >&2; \
+      exit 1; \
+    }; \
+    printf '%s\n' "$HASH_ESCROW" | grep -Eq '^[0-9a-f]{64}$' || { \
+      echo "ERROR: Invalid solana-verify hash for lp_escrow.so: '${HASH_ESCROW}'" >&2; \
+      exit 1; \
+    }; \
     { \
-      echo "universal_amm.so $(solana-verify get-executable-hash universal_amm.so)"; \
-      echo "lp_escrow.so $(solana-verify get-executable-hash lp_escrow.so)"; \
-    } > SOLANA_VERIFY_HASHES.txt && \
+      printf 'universal_amm.so %s\n' "$HASH_AMM"; \
+      printf 'lp_escrow.so %s\n' "$HASH_ESCROW"; \
+    } > SOLANA_VERIFY_HASHES.txt; \
     cat SHA256SUMS SOLANA_VERIFY_HASHES.txt
 
 CMD ["sh", "-c", "cat /workspace/target/deploy/SHA256SUMS /workspace/target/deploy/SOLANA_VERIFY_HASHES.txt"]

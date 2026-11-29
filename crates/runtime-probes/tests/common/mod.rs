@@ -341,6 +341,46 @@ pub fn ix_transfer_checked(
     }
 }
 
+pub fn ix_transfer_checked_with_fee(
+    source: &Address,
+    mint: &Address,
+    destination: &Address,
+    authority: &Address,
+    amount: u64,
+    decimals: u8,
+    fee: u64,
+) -> Instruction {
+    let mut data = Vec::with_capacity(19);
+    data.push(26); // TransferFeeExtension
+    data.push(1); // TransferCheckedWithFee
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.push(decimals);
+    data.extend_from_slice(&fee.to_le_bytes());
+    Instruction {
+        program_id: TOKEN_2022_ID,
+        accounts: vec![
+            AccountMeta::new(*source, false),
+            AccountMeta::new_readonly(*mint, false),
+            AccountMeta::new(*destination, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data,
+    }
+}
+
+pub fn ix_harvest_withheld_tokens_to_mint(mint: &Address, sources: &[&Address]) -> Instruction {
+    let mut accounts = Vec::with_capacity(1 + sources.len());
+    accounts.push(AccountMeta::new(*mint, false));
+    for src in sources {
+        accounts.push(AccountMeta::new(**src, false));
+    }
+    Instruction {
+        program_id: TOKEN_2022_ID,
+        accounts,
+        data: vec![26, 4], // TransferFeeExtension :: HarvestWithheldTokensToMint
+    }
+}
+
 pub fn ix_approve_checked(
     token_program: &Address,
     source: &Address,
@@ -469,10 +509,11 @@ pub fn read_is_native(svm: &LiteSVM, account: &Address) -> Option<u64> {
     }
 }
 
-/// Scans Token-2022 TLV records starting at byte `166` (`165B` base + `1B` AccountType) for `target_ext`.
-pub fn tlv_contains_extension(data: &[u8], target_ext: u16) -> bool {
+/// Returns the raw byte slice of TLV extension `target_ext` starting at offset `166`
+/// (`165B` base + `1B` AccountType), if present.
+pub fn tlv_extension_value(data: &[u8], target_ext: u16) -> Option<&[u8]> {
     if data.len() <= 166 {
-        return false;
+        return None;
     }
     let mut cursor = 166usize;
     while cursor + 4 <= data.len() {
@@ -481,12 +522,48 @@ pub fn tlv_contains_extension(data: &[u8], target_ext: u16) -> bool {
         if ext_type == 0 {
             break;
         }
-        if ext_type == target_ext {
-            return true;
+        let val_start = cursor + 4;
+        let val_end = val_start.checked_add(ext_len)?;
+        if val_end > data.len() {
+            return None;
         }
-        cursor = cursor.saturating_add(4 + ext_len);
+        if ext_type == target_ext {
+            return Some(&data[val_start..val_end]);
+        }
+        cursor = val_end;
     }
-    false
+    None
+}
+
+/// Scans Token-2022 TLV records starting at byte `166` (`165B` base + `1B` AccountType) for `target_ext`.
+pub fn tlv_contains_extension(data: &[u8], target_ext: u16) -> bool {
+    tlv_extension_value(data, target_ext).is_some()
+}
+
+/// Reads `TransferFeeAmount.withheld_amount` (`ext = 2`, bytes `0..8`) from a Token-2022 account.
+pub fn read_account_withheld_amount(svm: &LiteSVM, account: &Address) -> u64 {
+    let acc = svm
+        .get_account(account)
+        .expect("token account must exist in LiteSVM");
+    let val = tlv_extension_value(&acc.data, EXT_TRANSFER_FEE_AMOUNT)
+        .expect("token account must carry TransferFeeAmount TLV (ext=2)");
+    assert_eq!(val.len(), 8, "TransferFeeAmount TLV body must be 8 bytes");
+    u64::from_le_bytes(val[0..8].try_into().unwrap())
+}
+
+/// Reads `TransferFeeConfig.withheld_amount` (`ext = 1`, bytes `64..72`) from a Token-2022 mint.
+pub fn read_mint_withheld_amount(svm: &LiteSVM, mint: &Address) -> u64 {
+    let acc = svm
+        .get_account(mint)
+        .expect("mint account must exist in LiteSVM");
+    let val = tlv_extension_value(&acc.data, EXT_TRANSFER_FEE_CONFIG)
+        .expect("mint must carry TransferFeeConfig TLV (ext=1)");
+    assert_eq!(
+        val.len(),
+        108,
+        "TransferFeeConfig TLV body must be 108 bytes"
+    );
+    u64::from_le_bytes(val[64..72].try_into().unwrap())
 }
 
 /// Seeds the canonical SPL Token native wSOL mint (`So11111111111111111111111111111111111111112`)
