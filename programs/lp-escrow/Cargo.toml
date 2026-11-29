@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Lock & Earn LP Escrow and transferable Fee Key NFT Pinocchio SBF program stub"
+description = "Lock & Earn LP Escrow, cliff/linear vesting, and transferable Fee Key NFT Pinocchio SBF program"
 
 [lib]
 crate-type = ["cdylib", "lib"]
@@ -14,6 +14,8 @@ default = []
 no-entrypoint = []
 
 [dependencies]
+amm-abi = { path = "../../crates/amm-abi" }
+amm-math = { path = "../../crates/amm-math" }
 pinocchio = { workspace = true }
 
 [lints.rust.unexpected_cfgs]
