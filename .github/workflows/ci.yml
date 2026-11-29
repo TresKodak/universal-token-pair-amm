@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  SOLANA_VERSION: 3.1.14
+  SOLANA_VERSION: 2.1.21
 
 jobs:
   supply-chain-audit:
@@ -77,6 +77,13 @@ jobs:
 
       - name: Run cargo audit against Cargo.lock
         run: cargo audit --deny warnings
+
+      - name: Verify production/SBF crates do not depend on curve25519-dalek
+        run: |
+          if cargo tree -p universal-amm -p lp-escrow -p amm-math -p amm-abi --locked | grep -q 'curve25519-dalek'; then
+            echo "::error::Production/SBF crate unexpectedly depends on curve25519-dalek"
+            exit 1
+          fi
 
       - name: Install locked npm dependencies and run npm audit
         run: |
