@@ -27,7 +27,9 @@ pub fn process_collect_excess_lamports(accounts: &[AccountInfo], data: &[u8]) ->
 
     let ix = CollectExcessLamportsIx::decode(data).map_err(map_abi_error)?;
     if ix.account_shape != ExcessLamportsAccountShape::ProgramState as u8 {
-        return Err(to_program_error(ProtocolError::InvalidInstructionDiscriminant));
+        return Err(to_program_error(
+            ProtocolError::InvalidInstructionDiscriminant,
+        ));
     }
 
     let ops_authority = &accounts[0];
@@ -64,7 +66,8 @@ pub fn process_collect_excess_lamports(accounts: &[AccountInfo], data: &[u8]) ->
     }
 
     // Verify target_account is a valid LpEscrowState bound to pool_state.
-    if !target_account.is_owned_by(&crate::ID) || !pool_state.is_owned_by(&UNIVERSAL_AMM_PROGRAM_ID) {
+    if !target_account.is_owned_by(&crate::ID) || !pool_state.is_owned_by(&UNIVERSAL_AMM_PROGRAM_ID)
+    {
         return Err(to_program_error(ProtocolError::InvalidAccountOwner));
     }
     {
@@ -90,7 +93,9 @@ pub fn process_collect_excess_lamports(accounts: &[AccountInfo], data: &[u8]) ->
     let current_lamports = target_account.lamports();
     let excess = current_lamports
         .checked_sub(min_rent)
-        .ok_or(to_program_error(ProtocolError::PostSweepRentInvariantFailed))?;
+        .ok_or(to_program_error(
+            ProtocolError::PostSweepRentInvariantFailed,
+        ))?;
 
     if excess == 0 {
         return Ok(());
@@ -100,7 +105,9 @@ pub fn process_collect_excess_lamports(accounts: &[AccountInfo], data: &[u8]) ->
         let mut target_lamports = target_account.try_borrow_mut_lamports()?;
         *target_lamports = current_lamports
             .checked_sub(excess)
-            .ok_or(to_program_error(ProtocolError::PostSweepRentInvariantFailed))?;
+            .ok_or(to_program_error(
+                ProtocolError::PostSweepRentInvariantFailed,
+            ))?;
     }
     {
         let mut recipient_lamports = recipient.try_borrow_mut_lamports()?;
@@ -110,7 +117,9 @@ pub fn process_collect_excess_lamports(accounts: &[AccountInfo], data: &[u8]) ->
     }
 
     if target_account.lamports() != min_rent {
-        return Err(to_program_error(ProtocolError::PostSweepRentInvariantFailed));
+        return Err(to_program_error(
+            ProtocolError::PostSweepRentInvariantFailed,
+        ));
     }
 
     let clock = Clock::get()?;

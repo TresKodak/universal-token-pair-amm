@@ -2,7 +2,7 @@
 
 use amm_abi::{
     seeds::{DEFAULT_LP_DECIMALS, FULL_COMPOUNDING_RATE},
-    token_program_flags, AmmConfig, AddressingMode, CurveType, FeeCollectionMode, FeeMode,
+    token_program_flags, AddressingMode, AmmConfig, CurveType, FeeCollectionMode, FeeMode,
     InitializeEvent, InitializeIx, PoolState, PoolStatus, ProtocolError, SupportMintBadge,
     VerifiedHookRegistryEntry, EXTENDED_POOL_STATE_SIZE, MAX_OPEN_TIME_FUTURE_SECONDS,
     POOL_AUTHORITY_SEED, POOL_LP_MINT_SEED, POOL_SEED, POOL_STATE_SIZE, POOL_VAULT_SEED,
@@ -117,7 +117,9 @@ fn initialize_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let compounding_rate = match FeeCollectionMode::from_u8(ix.fee_collection_mode) {
         Some(FeeCollectionMode::BothTokens) => 0u32,
         Some(FeeCollectionMode::Compounding) => FULL_COMPOUNDING_RATE,
-        Some(FeeCollectionMode::QuoteOnlyToken0) | Some(FeeCollectionMode::QuoteOnlyToken1) | None => {
+        Some(FeeCollectionMode::QuoteOnlyToken0)
+        | Some(FeeCollectionMode::QuoteOnlyToken1)
+        | None => {
             return Err(ProtocolError::InvalidFeeRateConfiguration.into());
         }
     };
@@ -360,12 +362,7 @@ fn initialize_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
                 &SPL_TOKEN_PROGRAM_ID,
                 &[],
             )?;
-            token_initialize_account3(
-                lp_token_program,
-                creator_lp_ata,
-                lp_mint,
-                creator.key(),
-            )?;
+            token_initialize_account3(lp_token_program, creator_lp_ata, lp_mint, creator.key())?;
         } else {
             verify_canonical_ata(
                 creator_lp_ata,
@@ -631,7 +628,13 @@ fn create_and_init_vault(
         token_initialize_immutable_owner(token_program, vault)?;
     }
     token_initialize_account3(token_program, vault, mint, pool_authority_key)?;
-    verify_vault_guards(vault, mint, token_program, pool_authority_key, is_token_2022)?;
+    verify_vault_guards(
+        vault,
+        mint,
+        token_program,
+        pool_authority_key,
+        is_token_2022,
+    )?;
     Ok(())
 }
 
@@ -663,10 +666,7 @@ fn find_associated_token_program(meta_accounts: &[AccountInfo]) -> Option<&Accou
         .find(|acc| acc.key() == &ASSOCIATED_TOKEN_PROGRAM_ID)
 }
 
-fn find_any_hook_registry(
-    meta_accounts: &[AccountInfo],
-    nth: usize,
-) -> Option<&AccountInfo> {
+fn find_any_hook_registry(meta_accounts: &[AccountInfo], nth: usize) -> Option<&AccountInfo> {
     let mut seen = 0usize;
     for acc in meta_accounts {
         if acc.is_owned_by(&crate::ID) {

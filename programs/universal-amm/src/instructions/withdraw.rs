@@ -96,8 +96,7 @@ fn withdraw_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
-        if user_token_0.key() == token_0_vault.key() || user_token_1.key() == token_1_vault.key()
-        {
+        if user_token_0.key() == token_0_vault.key() || user_token_1.key() == token_1_vault.key() {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
 

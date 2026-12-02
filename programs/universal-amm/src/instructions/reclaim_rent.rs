@@ -212,8 +212,13 @@ fn process_shape_1(
     event_authority: &AccountInfo,
 ) -> AmmResult {
     let expected_native = expected_native_mint(token_program.key())?;
-    let (vault_side, authority_bump, pre_vault_tracked, _, _) =
-        validate_pool_and_vault_binding(amm_config, pool_state, pool_authority, target_account, token_program)?;
+    let (vault_side, authority_bump, pre_vault_tracked, _, _) = validate_pool_and_vault_binding(
+        amm_config,
+        pool_state,
+        pool_authority,
+        target_account,
+        token_program,
+    )?;
 
     let (vault_mint, _vault_owner, pre_token_amount) =
         read_token_account_fields(target_account, token_program.key())?;
@@ -299,7 +304,13 @@ fn process_shape_2(
 
     let expected_native = expected_native_mint(token_program.key())?;
     let (vault_side, authority_bump, tracked_obligations, pre_reserve_0, pre_reserve_1) =
-        validate_pool_and_vault_binding(amm_config, pool_state, pool_authority, target_account, token_program)?;
+        validate_pool_and_vault_binding(
+            amm_config,
+            pool_state,
+            pool_authority,
+            target_account,
+            token_program,
+        )?;
 
     let (vault_mint, _vault_owner, pre_token_amount) =
         read_token_account_fields(target_account, token_program.key())?;

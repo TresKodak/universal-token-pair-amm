@@ -108,12 +108,10 @@ fn deposit_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
-        if user_token_0.key() == token_0_vault.key() || user_token_1.key() == token_1_vault.key()
-        {
+        if user_token_0.key() == token_0_vault.key() || user_token_1.key() == token_1_vault.key() {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
-        let (lp_ata_mint, _, _) =
-            read_token_account_fields(user_lp_token, &SPL_TOKEN_PROGRAM_ID)?;
+        let (lp_ata_mint, _, _) = read_token_account_fields(user_lp_token, &SPL_TOKEN_PROGRAM_ID)?;
         if &lp_ata_mint != lp_mint.key() {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
@@ -196,7 +194,8 @@ fn deposit_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
 
     let minted_0 = mul_div_floor(net_0 as u128, pre_lp_supply as u128, r0 as u128)?;
     let minted_1 = mul_div_floor(net_1 as u128, pre_lp_supply as u128, r1 as u128)?;
-    let minted_floor = u64::try_from(minted_0.min(minted_1)).map_err(|_| ProtocolError::MathOverflow)?;
+    let minted_floor =
+        u64::try_from(minted_0.min(minted_1)).map_err(|_| ProtocolError::MathOverflow)?;
     if minted_floor < ix.lp_token_amount {
         return Err(ProtocolError::InvariantViolation.into());
     }

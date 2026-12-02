@@ -18,13 +18,13 @@ use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_collect_creator_fee_permissionless_ix, build_collect_protocol_and_fund_fees_ix,
-    build_deposit_ix, build_initialize_amm_config_ix, build_initialize_ix,
-    build_swap_base_in_ix, build_update_pool_status_ix, build_withdraw_ix, create_ata_and_fund,
-    create_spl_mint, create_t22_mint_with_transfer_fee, decode_events_from_meta,
-    derive_amm_config_pda, derive_ata, derive_canonical_pool_pda, derive_event_authority_pda,
-    derive_lp_mint_pda, derive_pool_authority_pda, read_extended_pool_state, read_mint_supply,
-    read_pool_state, read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm,
-    SPL_TOKEN_ID, TOKEN_2022_ID,
+    build_deposit_ix, build_initialize_amm_config_ix, build_initialize_ix, build_swap_base_in_ix,
+    build_update_pool_status_ix, build_withdraw_ix, create_ata_and_fund, create_spl_mint,
+    create_t22_mint_with_transfer_fee, decode_events_from_meta, derive_amm_config_pda, derive_ata,
+    derive_canonical_pool_pda, derive_event_authority_pda, derive_lp_mint_pda,
+    derive_pool_authority_pda, read_extended_pool_state, read_mint_supply, read_pool_state,
+    read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm, SPL_TOKEN_ID,
+    TOKEN_2022_ID,
 };
 
 fn assert_custom_err(err: FailedTransactionMetadata, expected: ProtocolError) {
@@ -218,17 +218,33 @@ impl ZapPoolFixture {
             if ka.pubkey().to_bytes() < kb.pubkey().to_bytes() {
                 break (
                     ka,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     kb,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                 );
             }
             if is_t22_0 == is_t22_1 && bps_0 == bps_1 && max_fee_0 == max_fee_1 {
                 break (
                     kb,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     ka,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                 );
             }
         };
@@ -307,11 +323,7 @@ impl ZapPoolFixture {
         }
     }
 
-    fn setup_user(
-        &mut self,
-        amount_0: u64,
-        amount_1: u64,
-    ) -> (Keypair, Address, Address, Address) {
+    fn setup_user(&mut self, amount_0: u64, amount_1: u64) -> (Keypair, Address, Address, Address) {
         let user = Keypair::new();
         self.svm
             .airdrop(&user.pubkey(), 5 * LAMPORTS_PER_SOL)
@@ -387,19 +399,8 @@ fn test_zap_in_tre23_small_input_and_capped_transfer_fee_litesvm_parity() {
     // Token 0 has 500 bps (5%) with maximum_fee = 1_000 raw units.
     // Small-input case: amount_in = 10 -> raw_fee = ceil(10 * 500 / 10_000) = 1 (uncapped), net = 9.
     let mut f = ZapPoolFixture::new(
-        true,
-        false,
-        500,
-        1_000,
-        0,
-        0,
-        2_500,
-        120_000,
-        80_000,
-        500,
-        1, // enable TWAP
-        10_000,
-        10_000,
+        true, false, 500, 1_000, 0, 0, 2_500, 120_000, 80_000, 500, 1, // enable TWAP
+        10_000, 10_000,
     );
 
     let (user, u0, u1, ulp) = f.setup_user(1_000_000, 1_000_000);
@@ -482,15 +483,8 @@ fn test_zap_in_tre23_small_input_and_capped_transfer_fee_litesvm_parity() {
     })
     .unwrap();
 
-    let cap_quote = solve_zap_in(
-        cap_in,
-        r0_mid,
-        r1_mid,
-        pool_mid.lp_supply,
-        &fee_cfg,
-        &tax_0,
-    )
-    .unwrap();
+    let cap_quote =
+        solve_zap_in(cap_in, r0_mid, r1_mid, pool_mid.lp_supply, &fee_cfg, &tax_0).unwrap();
     assert_eq!(cap_quote.inbound_transfer_fee, 1_000);
     assert_eq!(cap_quote.net_amount_in, 99_000);
 
@@ -559,9 +553,9 @@ fn test_zap_in_tre23_small_input_and_capped_transfer_fee_litesvm_parity() {
 fn test_blueprint_section_2_3_zap_benchmark_litesvm() {
     let decimals_scale = 1_000_000u64;
     let init_amount = 100_000 * decimals_scale; // $100,000 each -> $200,000 TVL
-    // Token-2022 200 bps = 2.00%, uncapped (u64::MAX).
-    // Note: Initialize takes gross amounts, so to land exact $100k/$100k net reserves in vaults,
-    // use `amm_math::calculate_inverse_transfer_fee(init_amount, 200 bps)`!
+                                                // Token-2022 200 bps = 2.00%, uncapped (u64::MAX).
+                                                // Note: Initialize takes gross amounts, so to land exact $100k/$100k net reserves in vaults,
+                                                // use `amm_math::calculate_inverse_transfer_fee(init_amount, 200 bps)`!
     let tax = TransferFeeConfig::new(200, u64::MAX).unwrap();
     let gross_init = amm_math::calculate_inverse_transfer_fee(init_amount, &tax)
         .unwrap()
@@ -726,7 +720,10 @@ fn test_blueprint_section_2_3_zap_benchmark_litesvm() {
 
     assert_eq!(native_share_ppm, 47_795);
     assert_eq!(ext_share_ppm, 46_828);
-    assert!(gain_bps >= 200, "expected >= +2.0% gain, got {gain_bps} bps");
+    assert!(
+        gain_bps >= 200,
+        "expected >= +2.0% gain, got {gain_bps} bps"
+    );
     assert_eq!(gain_bps, 206); // +2.06% exact!
 
     println!(
@@ -809,7 +806,15 @@ fn test_zap_out_both_sides_t22_tax_fee_buckets_and_slippage_boundary() {
             - pool_before_0.fund_fees_token_1
             - pool_before_0.creator_fees_token_1,
     );
-    let zo_0 = solve_zap_out(burn_0, r0_b0, r1_b0, pool_before_0.lp_supply, &fee_cfg, &tax0).unwrap();
+    let zo_0 = solve_zap_out(
+        burn_0,
+        r0_b0,
+        r1_b0,
+        pool_before_0.lp_supply,
+        &fee_cfg,
+        &tax0,
+    )
+    .unwrap();
 
     // Exact slippage boundary: min_out = actual_net_out + 1 MUST revert 6026
     let ix_bad_slip = build_zap_out_ix(
@@ -825,7 +830,10 @@ fn test_zap_out_both_sides_t22_tax_fee_buckets_and_slippage_boundary() {
 
     // Exact slippage boundary: min_out = actual_net_out MUST succeed
     let pre_u0 = read_token_amount(&f.svm, &u0);
-    let pre_v1 = read_token_amount(&f.svm, &Address::new_from_array(pool_before_0.token_1_vault));
+    let pre_v1 = read_token_amount(
+        &f.svm,
+        &Address::new_from_array(pool_before_0.token_1_vault),
+    );
     let mut clk = f.svm.get_sysvar::<Clock>();
     clk.unix_timestamp += 20;
     clk.slot += 15;
@@ -900,7 +908,15 @@ fn test_zap_out_both_sides_t22_tax_fee_buckets_and_slippage_boundary() {
             - pool_after_0.fund_fees_token_1
             - pool_after_0.creator_fees_token_1,
     );
-    let zo_1 = solve_zap_out(burn_1, r1_b1, r0_b1, pool_after_0.lp_supply, &fee_cfg, &tax1).unwrap();
+    let zo_1 = solve_zap_out(
+        burn_1,
+        r1_b1,
+        r0_b1,
+        pool_after_0.lp_supply,
+        &fee_cfg,
+        &tax1,
+    )
+    .unwrap();
 
     let pre_u1 = read_token_amount(&f.svm, &u1);
     let pre_v0 = read_token_amount(&f.svm, &Address::new_from_array(pool_after_0.token_0_vault));
@@ -1028,19 +1044,7 @@ fn test_zap_out_both_sides_t22_tax_fee_buckets_and_slippage_boundary() {
 #[test]
 fn test_zap_slippage_boundary_and_status_gates() {
     let mut f = ZapPoolFixture::new(
-        false,
-        false,
-        0,
-        0,
-        0,
-        0,
-        2_500,
-        120_000,
-        80_000,
-        500,
-        0,
-        20_000_000,
-        20_000_000,
+        false, false, 0, 0, 0, 0, 2_500, 120_000, 80_000, 500, 0, 20_000_000, 20_000_000,
     );
     let (user, u0, u1, ulp) = f.setup_user(5_000_000, 5_000_000);
     let pool0 = read_pool_state(&f.svm, &f.pool_state);
@@ -1238,19 +1242,7 @@ fn test_zap_hard_rejects_active_transfer_hook_pools_6052() {
         token_program_flags::TOKEN_1_HAS_ACTIVE_HOOK,
     ] {
         let mut f = ZapPoolFixture::new(
-            false,
-            false,
-            0,
-            0,
-            0,
-            0,
-            2_500,
-            120_000,
-            80_000,
-            500,
-            0,
-            10_000_000,
-            10_000_000,
+            false, false, 0, 0, 0, 0, 2_500, 120_000, 80_000, 500, 0, 10_000_000, 10_000_000,
         );
         let (user, u0, u1, ulp) = f.setup_user(1_000_000, 1_000_000);
 

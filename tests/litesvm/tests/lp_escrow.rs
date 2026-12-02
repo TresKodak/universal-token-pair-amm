@@ -268,7 +268,9 @@ fn build_collect_excess_lamports_ix(
     Instruction {
         program_id: *program_id,
         accounts,
-        data: CollectExcessLamportsIx::new(account_shape).encode().to_vec(),
+        data: CollectExcessLamportsIx::new(account_shape)
+            .encode()
+            .to_vec(),
     }
 }
 
@@ -310,7 +312,8 @@ impl EscrowPoolFixture {
         let ops_authority = Keypair::new();
         let protocol_owner = Keypair::new();
         let fund_owner = Keypair::new();
-        svm.airdrop(&payer.pubkey(), 100 * LAMPORTS_PER_SOL).unwrap();
+        svm.airdrop(&payer.pubkey(), 100 * LAMPORTS_PER_SOL)
+            .unwrap();
         svm.airdrop(&ops_authority.pubkey(), 10 * LAMPORTS_PER_SOL)
             .unwrap();
         svm.airdrop(&fund_owner.pubkey(), LAMPORTS_PER_SOL).unwrap();
@@ -351,17 +354,33 @@ impl EscrowPoolFixture {
             if ka.pubkey().to_bytes() < kb.pubkey().to_bytes() {
                 break (
                     ka,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     kb,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                 );
             }
             if is_t22_0 == is_t22_1 {
                 break (
                     kb,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     ka,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                 );
             }
         };
@@ -590,8 +609,14 @@ fn lock_lp_permanent_and_schedule_validation() {
     // FeeKeyNft mint: supply == 1, decimals == 0, mint_authority == None (tag 0),
     // and Token-2022 fee_key_acc carries ImmutableOwner TLV (`ext = 7` at 166..170).
     let nft_mint_acc = fx.svm.get_account(&fee_key_mint.pubkey()).unwrap();
-    assert_eq!(u32::from_le_bytes(nft_mint_acc.data[0..4].try_into().unwrap()), 0);
-    assert_eq!(u64::from_le_bytes(nft_mint_acc.data[36..44].try_into().unwrap()), 1);
+    assert_eq!(
+        u32::from_le_bytes(nft_mint_acc.data[0..4].try_into().unwrap()),
+        0
+    );
+    assert_eq!(
+        u64::from_le_bytes(nft_mint_acc.data[36..44].try_into().unwrap()),
+        1
+    );
     assert_eq!(nft_mint_acc.data[44], 0);
     let fee_acc_data = fx.svm.get_account(&fee_key_acc).unwrap().data;
     assert_eq!(&fee_acc_data[166..170], &[7, 0, 0, 0]);
@@ -680,7 +705,9 @@ fn cliff_and_linear_vesting_unlock_progression() {
     );
 
     let beneficiary = Keypair::new();
-    fx.svm.airdrop(&beneficiary.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    fx.svm
+        .airdrop(&beneficiary.pubkey(), LAMPORTS_PER_SOL)
+        .unwrap();
     let pool = read_pool_state(&fx.svm, &fx.pool_state);
     let lp_mint = Address::new_from_array(pool.lp_mint);
     let ben_lp_ata = create_ata_and_fund(
@@ -815,7 +842,9 @@ fn transferable_fee_key_nft_claims_compounding_fees_preserving_principal() {
 
     // Transfer 1-of-1 FeeKeyNft to a new holder.
     let new_holder = Keypair::new();
-    fx.svm.airdrop(&new_holder.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    fx.svm
+        .airdrop(&new_holder.pubkey(), LAMPORTS_PER_SOL)
+        .unwrap();
     let new_holder_nft_acc = create_ata_and_fund(
         &mut fx.svm,
         &fx.payer,
@@ -894,7 +923,10 @@ fn transferable_fee_key_nft_claims_compounding_fees_preserving_principal() {
 
     let fee_0 = read_token_amount(&fx.svm, &new_holder_0);
     let fee_1 = read_token_amount(&fx.svm, &new_holder_1);
-    assert!(fee_0 > 0 && fee_1 > 0, "must claim positive compounding fees");
+    assert!(
+        fee_0 > 0 && fee_1 > 0,
+        "must claim positive compounding fees"
+    );
 
     let post_escrow = read_lp_escrow_state(&fx.svm, &lp_escrow);
     assert_eq!(
@@ -906,8 +938,8 @@ fn transferable_fee_key_nft_claims_compounding_fees_preserving_principal() {
 
     let post_pool = read_pool_state(&fx.svm, &fx.pool_state);
     let post_sqrt_k = pool_sqrt_k(&post_pool);
-    let retained_principal_sqrt_k = (post_escrow.current_locked_lp as u128) * post_sqrt_k
-        / (post_pool.lp_supply as u128);
+    let retained_principal_sqrt_k =
+        (post_escrow.current_locked_lp as u128) * post_sqrt_k / (post_pool.lp_supply as u128);
     assert!(
         retained_principal_sqrt_k >= locked_principal_sqrt_k,
         "remaining locked LP shares must preserve >= 100% of locked_sqrt_k_principal"
@@ -943,7 +975,9 @@ fn ar_m1_003_status_gates_claim_vs_unlock() {
     );
 
     let beneficiary = Keypair::new();
-    fx.svm.airdrop(&beneficiary.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    fx.svm
+        .airdrop(&beneficiary.pubkey(), LAMPORTS_PER_SOL)
+        .unwrap();
     let lp_mint = Address::new_from_array(read_pool_state(&fx.svm, &fx.pool_state).lp_mint);
     let ben_lp_ata = create_ata_and_fund(
         &mut fx.svm,
@@ -1082,8 +1116,12 @@ fn ar_m1_006_dual_actor_dual_order_invariance() {
 
         let fee_holder = Keypair::new();
         let beneficiary = Keypair::new();
-        fx.svm.airdrop(&fee_holder.pubkey(), 2 * LAMPORTS_PER_SOL).unwrap();
-        fx.svm.airdrop(&beneficiary.pubkey(), 2 * LAMPORTS_PER_SOL).unwrap();
+        fx.svm
+            .airdrop(&fee_holder.pubkey(), 2 * LAMPORTS_PER_SOL)
+            .unwrap();
+        fx.svm
+            .airdrop(&beneficiary.pubkey(), 2 * LAMPORTS_PER_SOL)
+            .unwrap();
 
         let pool0 = read_pool_state(&fx.svm, &fx.pool_state);
         let lp_mint = Address::new_from_array(pool0.lp_mint);
@@ -1125,7 +1163,13 @@ fn ar_m1_006_dual_actor_dual_order_invariance() {
 
         let (fee_mint, locker_nft_acc, lp_escrow, escrow_lp_vault, _) = fx.lock_lp_as_payer(
             &SPL_TOKEN_ID,
-            LockLpIx::new(1, initial_locked, cliff, end, beneficiary.pubkey().to_bytes()),
+            LockLpIx::new(
+                1,
+                initial_locked,
+                cliff,
+                end,
+                beneficiary.pubkey().to_bytes(),
+            ),
         );
         let fee_holder_nft_acc = create_ata_and_fund(
             &mut fx.svm,
@@ -1154,10 +1198,7 @@ fn ar_m1_006_dual_actor_dual_order_invariance() {
 
         // Compound pool >= 4x sqrt(k) before 50% vesting mark.
         fx.compound_pool_4x();
-        assert!(
-            pool_sqrt_k(&read_pool_state(&fx.svm, &fx.pool_state))
-                >= pool_sqrt_k(&pool0) * 4
-        );
+        assert!(pool_sqrt_k(&read_pool_state(&fx.svm, &fx.pool_state)) >= pool_sqrt_k(&pool0) * 4);
 
         // Advance to exact 50% vesting timestamp.
         set_clock_timestamp(&mut fx.svm, start + 1_000);
@@ -1226,7 +1267,13 @@ fn ar_m1_006_dual_actor_dual_order_invariance() {
             0
         );
 
-        (mid_ben_lp, final_ben_lp, final_fee_0, final_fee_1, remaining_after_full_unlock)
+        (
+            mid_ben_lp,
+            final_ben_lp,
+            final_fee_0,
+            final_fee_1,
+            remaining_after_full_unlock,
+        )
     }
 
     let (mid_a, full_a, fee0_a, fee1_a, _) = run_order(true);
@@ -1315,7 +1362,10 @@ fn clmm_permanent_lock_full_range_succeeds_and_narrow_range_reverts_6074() {
     // Narrow-range permanent lock reverts TightRangePermanentLockForbidden (6074).
     let fee_mint_1 = Keypair::new();
     let fee_acc_1 = Keypair::new();
-    let acc_rent = fx.svm.get_sysvar::<Rent>().minimum_balance(BASE_ACCOUNT_LEN);
+    let acc_rent = fx
+        .svm
+        .get_sysvar::<Rent>()
+        .minimum_balance(BASE_ACCOUNT_LEN);
     send_tx(
         &mut fx.svm,
         &fx.payer,
@@ -1419,10 +1469,8 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
         1_000_000_000,
     );
 
-    let (_fee_mint, _fee_acc, lp_escrow, _escrow_lp_vault, _) = fx.lock_lp_as_payer(
-        &SPL_TOKEN_ID,
-        LockLpIx::new(0, 50_000, 0, 0, ZERO_PUBKEY),
-    );
+    let (_fee_mint, _fee_acc, lp_escrow, _escrow_lp_vault, _) =
+        fx.lock_lp_as_payer(&SPL_TOKEN_ID, LockLpIx::new(0, 50_000, 0, 0, ZERO_PUBKEY));
 
     // Donate raw lamports + drop Rent sysvar to SIMD-0437 Step 5 (696 L/B).
     let donation = 123_456u64;
@@ -1445,7 +1493,11 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
     // 7a. Sweep PoolState (1,152 B)
     let pool_min = step5_rent.minimum_balance(1_152);
     let pool_pre = fx.svm.get_account(&fx.pool_state).unwrap().lamports;
-    let rec_pre = fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports;
+    let rec_pre = fx
+        .svm
+        .get_account(&fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
     let sweep_pool_ix = build_collect_excess_lamports_ix(
         &fx.universal_amm_id,
         &fx.ops_authority.pubkey(),
@@ -1461,10 +1513,17 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
         None,
     );
     let pool_meta = send_tx(&mut fx.svm, &fx.ops_authority, &[], &[sweep_pool_ix]);
-    assert_eq!(fx.svm.get_account(&fx.pool_state).unwrap().lamports, pool_min);
+    assert_eq!(
+        fx.svm.get_account(&fx.pool_state).unwrap().lamports,
+        pool_min
+    );
     let expected_pool_swept = pool_pre - pool_min;
     assert_eq!(
-        fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports - rec_pre,
+        fx.svm
+            .get_account(&fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports
+            - rec_pre,
         expected_pool_swept
     );
     assert!(matches!(
@@ -1483,7 +1542,11 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
     // 7b. Sweep AmmConfig (256 B)
     let cfg_min = step5_rent.minimum_balance(AmmConfig::LEN);
     let cfg_pre = fx.svm.get_account(&fx.amm_config).unwrap().lamports;
-    let rec_pre2 = fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports;
+    let rec_pre2 = fx
+        .svm
+        .get_account(&fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
     let sweep_cfg_ix = build_collect_excess_lamports_ix(
         &fx.universal_amm_id,
         &fx.ops_authority.pubkey(),
@@ -1499,10 +1562,17 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
         None,
     );
     let cfg_meta = send_tx(&mut fx.svm, &fx.ops_authority, &[], &[sweep_cfg_ix]);
-    assert_eq!(fx.svm.get_account(&fx.amm_config).unwrap().lamports, cfg_min);
+    assert_eq!(
+        fx.svm.get_account(&fx.amm_config).unwrap().lamports,
+        cfg_min
+    );
     let expected_cfg_swept = cfg_pre - cfg_min;
     assert_eq!(
-        fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports - rec_pre2,
+        fx.svm
+            .get_account(&fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports
+            - rec_pre2,
         expected_cfg_swept
     );
     assert!(matches!(
@@ -1518,7 +1588,11 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
     // 7c. Sweep LpEscrowState (256 B via lp-escrow 0x0A)
     let esc_min = step5_rent.minimum_balance(LpEscrowState::LEN);
     let esc_pre = fx.svm.get_account(&lp_escrow).unwrap().lamports;
-    let rec_pre3 = fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports;
+    let rec_pre3 = fx
+        .svm
+        .get_account(&fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
     let sweep_esc_ix = build_collect_excess_lamports_ix(
         &fx.lp_escrow_id,
         &fx.ops_authority.pubkey(),
@@ -1537,7 +1611,11 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
     assert_eq!(fx.svm.get_account(&lp_escrow).unwrap().lamports, esc_min);
     let expected_esc_swept = esc_pre - esc_min;
     assert_eq!(
-        fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports - rec_pre3,
+        fx.svm
+            .get_account(&fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports
+            - rec_pre3,
         expected_esc_swept
     );
     assert!(matches!(
@@ -1581,11 +1659,27 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
         1_000_000_000,
         1_000_000_000,
     );
-    assert_eq!(lean_fx.svm.get_account(&lean_fx.pool_state).unwrap().data.len(), PoolState::LEN);
+    assert_eq!(
+        lean_fx
+            .svm
+            .get_account(&lean_fx.pool_state)
+            .unwrap()
+            .data
+            .len(),
+        PoolState::LEN
+    );
     lean_fx.svm.set_sysvar::<Rent>(&step5_rent);
     let lean_min = step5_rent.minimum_balance(PoolState::LEN);
-    let lean_pre = lean_fx.svm.get_account(&lean_fx.pool_state).unwrap().lamports;
-    let lean_rec_pre = lean_fx.svm.get_account(&lean_fx.fund_owner.pubkey()).unwrap().lamports;
+    let lean_pre = lean_fx
+        .svm
+        .get_account(&lean_fx.pool_state)
+        .unwrap()
+        .lamports;
+    let lean_rec_pre = lean_fx
+        .svm
+        .get_account(&lean_fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
     let sweep_lean_ix = build_collect_excess_lamports_ix(
         &lean_fx.universal_amm_id,
         &lean_fx.ops_authority.pubkey(),
@@ -1600,10 +1694,27 @@ fn collect_excess_lamports_shape_0_pool_config_and_escrow() {
         0,
         None,
     );
-    send_tx(&mut lean_fx.svm, &lean_fx.ops_authority, &[], &[sweep_lean_ix]);
-    assert_eq!(lean_fx.svm.get_account(&lean_fx.pool_state).unwrap().lamports, lean_min);
+    send_tx(
+        &mut lean_fx.svm,
+        &lean_fx.ops_authority,
+        &[],
+        &[sweep_lean_ix],
+    );
     assert_eq!(
-        lean_fx.svm.get_account(&lean_fx.fund_owner.pubkey()).unwrap().lamports - lean_rec_pre,
+        lean_fx
+            .svm
+            .get_account(&lean_fx.pool_state)
+            .unwrap()
+            .lamports,
+        lean_min
+    );
+    assert_eq!(
+        lean_fx
+            .svm
+            .get_account(&lean_fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports
+            - lean_rec_pre,
         lean_pre - lean_min
     );
 }
@@ -1644,7 +1755,11 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
         &mut fx.svm,
         &fx.payer,
         &[],
-        &[system_ix::transfer(&fx.payer.pubkey(), &t22_vault, donation)],
+        &[system_ix::transfer(
+            &fx.payer.pubkey(),
+            &t22_vault,
+            donation,
+        )],
     );
     let step5_rent = Rent::with_lamports_per_byte(696);
     fx.svm.set_sysvar::<Rent>(&step5_rent);
@@ -1652,7 +1767,11 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
     // 7d. Shape 1 on Token-2022 non-native vault succeeds (`WithdrawExcessLamports 38`).
     let pre_t22_bal = read_token_amount(&fx.svm, &t22_vault);
     let pre_t22_lamports = fx.svm.get_account(&t22_vault).unwrap().lamports;
-    let rec_pre = fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports;
+    let rec_pre = fx
+        .svm
+        .get_account(&fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
     let t22_min = step5_rent.minimum_balance(fx.svm.get_account(&t22_vault).unwrap().data.len());
 
     let shape1_t22 = build_collect_excess_lamports_ix(
@@ -1674,7 +1793,11 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
     assert_eq!(fx.svm.get_account(&t22_vault).unwrap().lamports, t22_min);
     assert_eq!(read_token_amount(&fx.svm, &t22_vault), pre_t22_bal);
     assert_eq!(
-        fx.svm.get_account(&fx.fund_owner.pubkey()).unwrap().lamports - rec_pre,
+        fx.svm
+            .get_account(&fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports
+            - rec_pre,
         expected_swept
     );
     assert!(matches!(
@@ -1708,7 +1831,9 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
     );
 }
 
-fn setup_wsol_pool(is_token_2022_wsol: bool) -> (
+fn setup_wsol_pool(
+    is_token_2022_wsol: bool,
+) -> (
     LiteSVM,
     Address,
     Keypair,
@@ -1728,7 +1853,8 @@ fn setup_wsol_pool(is_token_2022_wsol: bool) -> (
     let ops_authority = Keypair::new();
     let protocol_owner = Keypair::new();
     let fund_owner = Keypair::new();
-    svm.airdrop(&payer.pubkey(), 100 * LAMPORTS_PER_SOL).unwrap();
+    svm.airdrop(&payer.pubkey(), 100 * LAMPORTS_PER_SOL)
+        .unwrap();
     svm.airdrop(&ops_authority.pubkey(), 10 * LAMPORTS_PER_SOL)
         .unwrap();
     svm.airdrop(&fund_owner.pubkey(), LAMPORTS_PER_SOL).unwrap();
@@ -1754,9 +1880,21 @@ fn setup_wsol_pool(is_token_2022_wsol: bool) -> (
 
     let (mint_0, prog_0, mint_1, prog_1, wsol_is_0) =
         if wsol_mint.to_bytes() < other_mint.pubkey().to_bytes() {
-            (wsol_mint, wsol_prog, other_mint.pubkey(), SPL_TOKEN_ID, true)
+            (
+                wsol_mint,
+                wsol_prog,
+                other_mint.pubkey(),
+                SPL_TOKEN_ID,
+                true,
+            )
         } else {
-            (other_mint.pubkey(), SPL_TOKEN_ID, wsol_mint, wsol_prog, false)
+            (
+                other_mint.pubkey(),
+                SPL_TOKEN_ID,
+                wsol_mint,
+                wsol_prog,
+                false,
+            )
         };
 
     // Fund creator wSOL account via lamports + SyncNative (17).
@@ -1986,7 +2124,12 @@ fn collect_excess_lamports_shape_2_legacy_wsol_rent_cut_noop_and_donation_fallba
                 BASE_ACCOUNT_LEN as u64,
                 &SPL_TOKEN_ID,
             ),
-            ix_initialize_account3(&SPL_TOKEN_ID, &scratch.pubkey(), &native_mint, &pool_authority),
+            ix_initialize_account3(
+                &SPL_TOKEN_ID,
+                &scratch.pubkey(),
+                &native_mint,
+                &pool_authority,
+            ),
             sweep_ix,
         ],
     );
@@ -2092,12 +2235,16 @@ fn collect_excess_lamports_shape_2_token_2022_wsol_scratch_fallback_and_cu() {
     );
 
     // Canonical vault stays open with exact balance, tracked reserves, and rent floor.
-    let vault_acc = svm.get_account(&wsol_vault).expect("canonical vault remains open");
+    let vault_acc = svm
+        .get_account(&wsol_vault)
+        .expect("canonical vault remains open");
     assert_eq!(read_token_amount(&svm, &wsol_vault), pre_amount);
     let post_pool = read_pool_state(&svm, &pool_state);
     assert_eq!(post_pool.vault_0_amount, pre_pool.vault_0_amount);
     assert_eq!(post_pool.vault_1_amount, pre_pool.vault_1_amount);
-    let min_rent = svm.get_sysvar::<Rent>().minimum_balance(vault_acc.data.len());
+    let min_rent = svm
+        .get_sysvar::<Rent>()
+        .minimum_balance(vault_acc.data.len());
     assert!(vault_acc.lamports >= min_rent + pre_amount);
     assert!(
         svm.get_account(&scratch.pubkey())
@@ -2201,8 +2348,7 @@ fn governance_ops_multisig_cannot_steal_lp_alter_fees_or_redirect_creator_fees()
         &ops_0,
         &ops_1,
     );
-    let err_creator =
-        send_tx_expect_err(&mut fx.svm, &fx.ops_authority, &[], &[hijack_creator_ix]);
+    let err_creator = send_tx_expect_err(&mut fx.svm, &fx.ops_authority, &[], &[hijack_creator_ix]);
     assert_custom_err(err_creator, ProtocolError::InvalidPdaDerivation);
 
     // 8d. Ops Multisig CANNOT redirect protocol/fund fees to an arbitrary non-canonical ATA.
@@ -2247,8 +2393,7 @@ fn governance_ops_multisig_cannot_steal_lp_alter_fees_or_redirect_creator_fees()
         &fund_1,
         amm_abi::CollectProtocolAndFundFeesIx::new(0, u64::MAX, u64::MAX, 0, 0),
     );
-    let err_proto =
-        send_tx_expect_err(&mut fx.svm, &fx.ops_authority, &[], &[hijack_proto_ix]);
+    let err_proto = send_tx_expect_err(&mut fx.svm, &fx.ops_authority, &[], &[hijack_proto_ix]);
     assert_custom_err(err_proto, ProtocolError::InvalidPdaDerivation);
 
     // 8e. Ops Multisig CANNOT sweep excess lamports to a non-fund_fee_recipient (`6010`).

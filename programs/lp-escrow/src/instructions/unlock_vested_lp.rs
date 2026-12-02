@@ -153,8 +153,8 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
     if !beneficiary_lp_token.is_owned_by(lp_token_program.key()) {
         return Err(to_program_error(ProtocolError::InvalidAccountOwner));
     }
-    let ben_token_info = read_token_account_state(beneficiary_lp_token)?
-        .ok_or(ProgramError::InvalidAccountData)?;
+    let ben_token_info =
+        read_token_account_state(beneficiary_lp_token)?.ok_or(ProgramError::InvalidAccountData)?;
     if &ben_token_info.mint != lp_mint.key() || ben_token_info.is_frozen {
         return Err(ProgramError::InvalidAccountData);
     }

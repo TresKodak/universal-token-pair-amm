@@ -361,8 +361,10 @@ fn token_transfer_checked_with_extra(
     unsafe {
         let metas_slice =
             core::slice::from_raw_parts(metas.as_ptr() as *const AccountMeta<'_>, total_accounts);
-        let accs_slice =
-            core::slice::from_raw_parts(cpi_accounts.as_ptr() as *const Account<'_>, total_accounts);
+        let accs_slice = core::slice::from_raw_parts(
+            cpi_accounts.as_ptr() as *const Account<'_>,
+            total_accounts,
+        );
         let ix = Instruction {
             program_id: token_program.key(),
             accounts: metas_slice,
@@ -423,6 +425,9 @@ pub fn ata_create_idempotent(
         accounts: &metas,
         data: &[1u8],
     };
-    invoke(&ix, &[payer, ata, owner, mint, system_program, token_program])?;
+    invoke(
+        &ix,
+        &[payer, ata, owner, mint, system_program, token_program],
+    )?;
     Ok(())
 }

@@ -52,8 +52,7 @@ pub const fn withdrawals_permitted(status: u8) -> bool {
 mod tests {
     use super::*;
     use amm_abi::{
-        decode_instruction, AmmInstruction, ProtocolError, IX_INITIALIZE,
-        IX_INITIALIZE_AMM_CONFIG,
+        decode_instruction, AmmInstruction, ProtocolError, IX_INITIALIZE, IX_INITIALIZE_AMM_CONFIG,
     };
     use pinocchio::program_error::ProgramError;
 
@@ -100,8 +99,8 @@ mod tests {
 
     #[test]
     fn opcode_00_is_initialize_and_0c_is_amm_config() {
-        let init_bytes = amm_abi::InitializeIx::new(0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000, 10_000, 0)
-            .encode();
+        let init_bytes =
+            amm_abi::InitializeIx::new(0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000, 10_000, 0).encode();
         assert_eq!(init_bytes[0], IX_INITIALIZE);
         assert!(matches!(
             decode_instruction(&init_bytes),

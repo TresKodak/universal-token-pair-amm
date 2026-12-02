@@ -41,10 +41,14 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         .ok_or(to_program_error(ProtocolError::MathOverflow))?;
 
     if total_accounts > MAX_CLAIM_ACCOUNTS {
-        return Err(to_program_error(ProtocolError::InvalidTransferHookAccountOrder));
+        return Err(to_program_error(
+            ProtocolError::InvalidTransferHookAccountOrder,
+        ));
     }
     if accounts.len() < total_accounts {
-        return Err(to_program_error(ProtocolError::MissingTransferHookExtraAccounts));
+        return Err(to_program_error(
+            ProtocolError::MissingTransferHookExtraAccounts,
+        ));
     }
 
     let fee_key_holder = &accounts[0];

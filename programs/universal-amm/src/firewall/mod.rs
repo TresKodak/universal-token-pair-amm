@@ -20,7 +20,11 @@ mod tests {
     use amm_math::TransferFeeConfig;
     use std::{vec, vec::Vec};
 
-    fn make_base_t22_mint(decimals: u8, freeze_auth: Option<[u8; 32]>, tlvs: &[(u16, &[u8])]) -> Vec<u8> {
+    fn make_base_t22_mint(
+        decimals: u8,
+        freeze_auth: Option<[u8; 32]>,
+        tlvs: &[(u16, &[u8])],
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; 166];
         buf[44] = decimals;
         buf[45] = 1; // initialized
@@ -37,7 +41,12 @@ mod tests {
         buf
     }
 
-    fn make_t22_vault(mint: [u8; 32], owner: [u8; 32], state: u8, tlvs: &[(u16, &[u8])]) -> Vec<u8> {
+    fn make_t22_vault(
+        mint: [u8; 32],
+        owner: [u8; 32],
+        state: u8,
+        tlvs: &[(u16, &[u8])],
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; 166];
         buf[0..32].copy_from_slice(&mint);
         buf[32..64].copy_from_slice(&owner);
@@ -82,7 +91,11 @@ mod tests {
         );
 
         // Revoked TransferHook still adds +5B TransferHookAccount to vault space.
-        let revoked_hook = make_base_t22_mint(6, None, &[(token_2022_extension::TRANSFER_HOOK, &[0u8; 64])]);
+        let revoked_hook = make_base_t22_mint(
+            6,
+            None,
+            &[(token_2022_extension::TRANSFER_HOOK, &[0u8; 64])],
+        );
         let hook_insp = inspect_mint_data(&revoked_hook, true).unwrap();
         assert_eq!(hook_insp.required_vault_space, 175);
         assert_eq!(hook_insp.required_badge_mask, 0);
@@ -90,7 +103,11 @@ mod tests {
         // Reactivatable or active TransferHook rejects 6043.
         let mut reactivatable = [0u8; 64];
         reactivatable[0] = 1;
-        let react_mint = make_base_t22_mint(6, None, &[(token_2022_extension::TRANSFER_HOOK, &reactivatable)]);
+        let react_mint = make_base_t22_mint(
+            6,
+            None,
+            &[(token_2022_extension::TRANSFER_HOOK, &reactivatable)],
+        );
         assert_eq!(
             inspect_mint_data(&react_mint, true),
             Err(ProtocolError::UnapprovedTransferHook)
@@ -100,13 +117,21 @@ mod tests {
         let mut pausable_unpaused = [0u8; 33];
         pausable_unpaused[0..32].copy_from_slice(&[9u8; 32]); // non-zero authority
         pausable_unpaused[32] = 0; // unpaused
-        let pausable_ok = make_base_t22_mint(6, None, &[(token_2022_extension::PAUSABLE, &pausable_unpaused)]);
+        let pausable_ok = make_base_t22_mint(
+            6,
+            None,
+            &[(token_2022_extension::PAUSABLE, &pausable_unpaused)],
+        );
         let p_insp = inspect_mint_data(&pausable_ok, true).unwrap();
         assert_eq!(p_insp.required_vault_space, 174);
 
         let mut pausable_paused = pausable_unpaused;
         pausable_paused[32] = 1;
-        let pausable_err = make_base_t22_mint(6, None, &[(token_2022_extension::PAUSABLE, &pausable_paused)]);
+        let pausable_err = make_base_t22_mint(
+            6,
+            None,
+            &[(token_2022_extension::PAUSABLE, &pausable_paused)],
+        );
         assert_eq!(
             inspect_mint_data(&pausable_err, true),
             Err(ProtocolError::MintCurrentlyPaused)
@@ -139,7 +164,12 @@ mod tests {
         let mint = [1u8; 32];
         let auth = [2u8; 32];
 
-        let ok_vault = make_t22_vault(mint, auth, 1, &[(token_2022_extension::IMMUTABLE_OWNER, &[])]);
+        let ok_vault = make_t22_vault(
+            mint,
+            auth,
+            1,
+            &[(token_2022_extension::IMMUTABLE_OWNER, &[])],
+        );
         assert!(verify_vault_data(&ok_vault, &mint, &auth, true).is_ok());
 
         let cpi_off = make_t22_vault(
@@ -167,13 +197,23 @@ mod tests {
             Err(ProtocolError::UnsupportedMintExtension)
         );
 
-        let no_imm = make_t22_vault(mint, auth, 1, &[(token_2022_extension::TRANSFER_FEE_AMOUNT, &[0u8; 8])]);
+        let no_imm = make_t22_vault(
+            mint,
+            auth,
+            1,
+            &[(token_2022_extension::TRANSFER_FEE_AMOUNT, &[0u8; 8])],
+        );
         assert_eq!(
             verify_vault_data(&no_imm, &mint, &auth, true),
             Err(ProtocolError::VaultImmutableOwnerMissing)
         );
 
-        let frozen = make_t22_vault(mint, auth, 2, &[(token_2022_extension::IMMUTABLE_OWNER, &[])]);
+        let frozen = make_t22_vault(
+            mint,
+            auth,
+            2,
+            &[(token_2022_extension::IMMUTABLE_OWNER, &[])],
+        );
         assert_eq!(
             verify_vault_data(&frozen, &mint, &auth, true),
             Err(ProtocolError::VaultFrozenOrUnthawed)
@@ -192,7 +232,11 @@ mod tests {
         cfg[98..106].copy_from_slice(&5_000u64.to_le_bytes());
         cfg[106..108].copy_from_slice(&250u16.to_le_bytes());
 
-        let mint = make_base_t22_mint(6, None, &[(token_2022_extension::TRANSFER_FEE_CONFIG, &cfg)]);
+        let mint = make_base_t22_mint(
+            6,
+            None,
+            &[(token_2022_extension::TRANSFER_FEE_CONFIG, &cfg)],
+        );
         assert_eq!(
             extract_active_transfer_fee_from_bytes(&mint, 4).unwrap(),
             TransferFeeConfig::new(100, 1_000).unwrap()

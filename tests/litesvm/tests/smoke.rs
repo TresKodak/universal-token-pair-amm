@@ -1,6 +1,6 @@
 use amm_abi::{
-    AmmEvent, CollectExcessLamportsIx, InitializeAmmConfigIx, InitializeIx, ProtocolError,
-    ZapInIx, ZapOutIx,
+    AmmEvent, CollectExcessLamportsIx, InitializeAmmConfigIx, InitializeIx, ProtocolError, ZapInIx,
+    ZapOutIx,
 };
 use solana_instruction::Instruction;
 use solana_instruction_error::InstructionError;
@@ -64,8 +64,7 @@ fn initializes_amm_config_and_pool_in_litesvm_sbf_runtime() {
         6,
     );
 
-    let (pool_state, _) =
-        derive_canonical_pool_pda(0, &amm_config, &m0.pubkey(), &m1.pubkey(), 0);
+    let (pool_state, _) = derive_canonical_pool_pda(0, &amm_config, &m0.pubkey(), &m1.pubkey(), 0);
     let (lp_mint, _) = universal_amm_litesvm_tests::derive_lp_mint_pda(&pool_state);
     let creator_lp_ata =
         universal_amm_litesvm_tests::derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &lp_mint);
@@ -82,20 +81,7 @@ fn initializes_amm_config_and_pool_in_litesvm_sbf_runtime() {
         &creator_lp_ata,
         &SPL_TOKEN_ID,
         &SPL_TOKEN_ID,
-        InitializeIx::new(
-            0,
-            0,
-            3,
-            0,
-            0,
-            0,
-            0,
-            0,
-            500,
-            10_000_000,
-            10_000_000,
-            0,
-        ),
+        InitializeIx::new(0, 0, 3, 0, 0, 0, 0, 0, 500, 10_000_000, 10_000_000, 0),
     );
     let meta = send_tx(&mut svm, &payer, &[], &[init_ix]);
 

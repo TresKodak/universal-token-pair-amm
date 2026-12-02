@@ -67,7 +67,10 @@ pub fn process_instruction(mut context: InstructionContext) -> ProgramResult {
     let data = context.instruction_data()?;
     // SAFETY: First `account_count` slots were initialized by `collect_accounts`.
     let accounts: &[AccountInfo] = unsafe {
-        core::slice::from_raw_parts(account_storage.as_ptr() as *const AccountInfo, account_count)
+        core::slice::from_raw_parts(
+            account_storage.as_ptr() as *const AccountInfo,
+            account_count,
+        )
     };
 
     dispatch(accounts, data)
@@ -101,9 +104,9 @@ pub fn dispatch(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
             admin::process_cleanup_unactivated_pool(accounts, data)
         }
         // `LockLp` (`0x07`) & `UnlockVestedLp` (`0x09`) execute on `programs/lp-escrow`.
-        AmmInstruction::LockLp(_) | AmmInstruction::UnlockVestedLp(_) => {
-            Err(to_program_error(ProtocolError::InvalidInstructionDiscriminant))
-        }
+        AmmInstruction::LockLp(_) | AmmInstruction::UnlockVestedLp(_) => Err(to_program_error(
+            ProtocolError::InvalidInstructionDiscriminant,
+        )),
     }
 }
 

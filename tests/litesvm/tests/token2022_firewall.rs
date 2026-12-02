@@ -1,8 +1,8 @@
 use amm_abi::{
     support_mint_badge, token_2022_extension, token_program_flags, verified_hook_registry,
-    DepositIx, InitializeAmmConfigIx, InitializeIx, ProtocolError, SupportMintBadge,
-    SwapBaseInIx, SwapBaseOutIx, VerifiedHookRegistryEntry, WithdrawIx, SPL_MEMO_PROGRAM_ID,
-    SUPPORT_MINT_SEED, VERIFIED_HOOK_SEED,
+    DepositIx, InitializeAmmConfigIx, InitializeIx, ProtocolError, SupportMintBadge, SwapBaseInIx,
+    SwapBaseOutIx, VerifiedHookRegistryEntry, WithdrawIx, SPL_MEMO_PROGRAM_ID, SUPPORT_MINT_SEED,
+    VERIFIED_HOOK_SEED,
 };
 use amm_math::{
     calculate_inverse_transfer_fee, swap_base_input_with_transfer_fees,
@@ -21,14 +21,14 @@ use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_deposit_ix, build_initialize_amm_config_ix, build_initialize_ix_with_extra,
-    build_swap_base_in_ix, build_swap_base_out_ix, build_withdraw_ix, create_account_ix, create_ata_and_fund, create_spl_mint,
-    create_t22_mint_with_transfer_fee, derive_amm_config_pda, derive_ata,
-    derive_canonical_pool_pda, derive_lp_mint_pda, derive_vault_pda, ix_initialize_account3,
-    ix_initialize_immutable_owner, ix_initialize_mint2, ix_initialize_transfer_fee_config,
-    ix_mint_to_checked, ix_transfer_checked, read_pool_state, read_token_amount, send_tx,
-    send_tx_expect_err, setup_svm_with_universal_amm, ACCOUNT_IMMUTABLE_OWNER_LEN,
-    ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN, ASSOCIATED_TOKEN_PROGRAM_ID, BASE_MINT_LEN,
-    SPL_TOKEN_ID, TOKEN_2022_ID,
+    build_swap_base_in_ix, build_swap_base_out_ix, build_withdraw_ix, create_account_ix,
+    create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee, derive_amm_config_pda,
+    derive_ata, derive_canonical_pool_pda, derive_lp_mint_pda, derive_vault_pda,
+    ix_initialize_account3, ix_initialize_immutable_owner, ix_initialize_mint2,
+    ix_initialize_transfer_fee_config, ix_mint_to_checked, ix_transfer_checked, read_pool_state,
+    read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm,
+    ACCOUNT_IMMUTABLE_OWNER_LEN, ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN,
+    ASSOCIATED_TOKEN_PROGRAM_ID, BASE_MINT_LEN, SPL_TOKEN_ID, TOKEN_2022_ID,
 };
 
 fn assert_custom_err(err: FailedTransactionMetadata, expected: ProtocolError) {
@@ -113,7 +113,9 @@ fn seed_support_mint_badge(
     badge.status = status;
     badge.risk_tier = 1;
     badge.approved_extensions_mask = approved_extensions_mask;
-    let rent = svm.get_sysvar::<Rent>().minimum_balance(SupportMintBadge::LEN);
+    let rent = svm
+        .get_sysvar::<Rent>()
+        .minimum_balance(SupportMintBadge::LEN);
     svm.set_account(
         badge_pda,
         Account {
@@ -245,7 +247,10 @@ fn try_init_pool_with_extra(
     let (lp_mint, _) = derive_lp_mint_pda(&pool_state);
     let creator_lp = derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &lp_mint);
 
-    let mut metas = vec![AccountMeta::new_readonly(ASSOCIATED_TOKEN_PROGRAM_ID, false)];
+    let mut metas = vec![AccountMeta::new_readonly(
+        ASSOCIATED_TOKEN_PROGRAM_ID,
+        false,
+    )];
     metas.extend_from_slice(extra_meta);
 
     let init_ix = build_initialize_ix_with_extra(
@@ -305,11 +310,7 @@ fn create_dummy_or_funded_token_account(
         return ata;
     }
     let kp = Keypair::new();
-    let len = if prog == &TOKEN_2022_ID {
-        260
-    } else {
-        165
-    };
+    let len = if prog == &TOKEN_2022_ID { 260 } else { 165 };
     let rent = svm.get_sysvar::<Rent>().minimum_balance(len);
     let _ = svm.set_account(
         kp.pubkey(),
@@ -344,7 +345,13 @@ fn launch_funded_pool(
     init_0: u64,
     init_1: u64,
     extra_meta: &[AccountMeta],
-) -> (Address, Address, Address, Address, litesvm::types::TransactionMetadata) {
+) -> (
+    Address,
+    Address,
+    Address,
+    Address,
+    litesvm::types::TransactionMetadata,
+) {
     let user_0 = create_ata_and_fund(
         svm,
         payer,
@@ -369,7 +376,10 @@ fn launch_funded_pool(
     let (lp_mint, _) = derive_lp_mint_pda(&pool_state);
     let user_lp = derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &lp_mint);
 
-    let mut metas = vec![AccountMeta::new_readonly(ASSOCIATED_TOKEN_PROGRAM_ID, false)];
+    let mut metas = vec![AccountMeta::new_readonly(
+        ASSOCIATED_TOKEN_PROGRAM_ID,
+        false,
+    )];
     metas.extend_from_slice(extra_meta);
 
     let init_ix = build_initialize_ix_with_extra(
@@ -424,7 +434,11 @@ fn ix_t22_set_transfer_fee(
     }
 }
 
-fn ix_t22_init_metadata_pointer(mint: &Address, authority: &Address, metadata_addr: &Address) -> Instruction {
+fn ix_t22_init_metadata_pointer(
+    mint: &Address,
+    authority: &Address,
+    metadata_addr: &Address,
+) -> Instruction {
     let mut data = Vec::with_capacity(66);
     data.push(39); // MetadataPointerExtension
     data.push(0); // Initialize
@@ -475,7 +489,11 @@ fn ix_t22_init_interest_bearing(mint: &Address, authority: &Address, rate_bps: i
     }
 }
 
-fn ix_t22_init_scaled_ui_amount(mint: &Address, authority: &Address, multiplier: f64) -> Instruction {
+fn ix_t22_init_scaled_ui_amount(
+    mint: &Address,
+    authority: &Address,
+    multiplier: f64,
+) -> Instruction {
     let mut data = Vec::with_capacity(42);
     data.push(43); // ScaledUiAmountExtension
     data.push(0); // Initialize
@@ -566,7 +584,11 @@ fn ix_t22_revoke(source: &Address, owner: &Address) -> Instruction {
     }
 }
 
-fn ix_t22_set_authority_none(mint_or_account: &Address, authority: &Address, authority_type: u8) -> Instruction {
+fn ix_t22_set_authority_none(
+    mint_or_account: &Address,
+    authority: &Address,
+    authority_type: u8,
+) -> Instruction {
     Instruction {
         program_id: TOKEN_2022_ID,
         accounts: vec![
@@ -636,7 +658,10 @@ fn ix_t22_pause(mint: &Address, authority: &Address) -> Instruction {
     }
 }
 
-fn ix_t22_init_mint_close_authority(mint: &Address, close_authority: Option<&Address>) -> Instruction {
+fn ix_t22_init_mint_close_authority(
+    mint: &Address,
+    close_authority: Option<&Address>,
+) -> Instruction {
     let mut data = Vec::with_capacity(34);
     data.push(25); // InitializeMintCloseAuthority
     match close_authority {
@@ -692,7 +717,10 @@ fn ix_t22_init_confidential_transfer_mint(mint: &Address, authority: &Address) -
     }
 }
 
-fn ix_t22_init_confidential_transfer_fee_config(mint: &Address, authority: &Address) -> Instruction {
+fn ix_t22_init_confidential_transfer_fee_config(
+    mint: &Address,
+    authority: &Address,
+) -> Instruction {
     let mut data = Vec::with_capacity(66);
     data.push(37); // ConfidentialTransferFeeExtension
     data.push(0); // InitializeConfidentialTransferFeeConfig
@@ -748,13 +776,17 @@ fn transfer_fee_0_200_10000_bps_epoch_transition_inverse_and_6029_overflow() {
         &[],
     );
     let pool_state_0 = read_pool_state(&svm, &pool_0);
-    let expected_flags_0 = token_program_flags::TOKEN_0_IS_2022
-        | token_program_flags::TOKEN_0_HAS_TRANSFER_FEE;
-    let expected_flags_1 = token_program_flags::TOKEN_1_IS_2022
-        | token_program_flags::TOKEN_1_HAS_TRANSFER_FEE;
+    let expected_flags_0 =
+        token_program_flags::TOKEN_0_IS_2022 | token_program_flags::TOKEN_0_HAS_TRANSFER_FEE;
+    let expected_flags_1 =
+        token_program_flags::TOKEN_1_IS_2022 | token_program_flags::TOKEN_1_HAS_TRANSFER_FEE;
     assert_eq!(
         pool_state_0.token_program_flags,
-        if t22_is_0 { expected_flags_0 } else { expected_flags_1 }
+        if t22_is_0 {
+            expected_flags_0
+        } else {
+            expected_flags_1
+        }
     );
     let swap_0_meta = send_tx(
         &mut svm,
@@ -797,19 +829,23 @@ fn transfer_fee_0_200_10000_bps_epoch_transition_inverse_and_6029_overflow() {
     let fee_cfg = FeeConfig::with_protocol_split(2_500, 120_000, 80_000, 500).unwrap();
     let t22_cfg = TransferFeeConfig::new(200, 5_000).unwrap();
     let (in_tax, out_tax, r_in_0, r_out_0) = if t22_is_a {
-        (t22_cfg, TransferFeeConfig::NONE, ps_200.vault_0_amount, ps_200.vault_1_amount)
+        (
+            t22_cfg,
+            TransferFeeConfig::NONE,
+            ps_200.vault_0_amount,
+            ps_200.vault_1_amount,
+        )
     } else {
-        (t22_cfg, TransferFeeConfig::NONE, ps_200.vault_1_amount, ps_200.vault_0_amount)
+        (
+            t22_cfg,
+            TransferFeeConfig::NONE,
+            ps_200.vault_1_amount,
+            ps_200.vault_0_amount,
+        )
     };
-    let expected_uncapped = swap_base_input_with_transfer_fees(
-        100_000,
-        r_in_0,
-        r_out_0,
-        &fee_cfg,
-        &in_tax,
-        &out_tax,
-    )
-    .unwrap();
+    let expected_uncapped =
+        swap_base_input_with_transfer_fees(100_000, r_in_0, r_out_0, &fee_cfg, &in_tax, &out_tax)
+            .unwrap();
     let pre_out = read_token_amount(&svm, if t22_is_a { &ub } else { &ua });
     let meta_200 = send_tx(
         &mut svm,
@@ -839,16 +875,28 @@ fn transfer_fee_0_200_10000_bps_epoch_transition_inverse_and_6029_overflow() {
     let (r_in, r_out, tax_in, tax_out) = if t22_is_a {
         // swap SPL (B) -> T22 (A) so T22 is output
         (
-            ps_200.vault_1_amount - ps_200.protocol_fees_token_1 - ps_200.fund_fees_token_1 - ps_200.creator_fees_token_1,
-            ps_200.vault_0_amount - ps_200.protocol_fees_token_0 - ps_200.fund_fees_token_0 - ps_200.creator_fees_token_0,
+            ps_200.vault_1_amount
+                - ps_200.protocol_fees_token_1
+                - ps_200.fund_fees_token_1
+                - ps_200.creator_fees_token_1,
+            ps_200.vault_0_amount
+                - ps_200.protocol_fees_token_0
+                - ps_200.fund_fees_token_0
+                - ps_200.creator_fees_token_0,
             TransferFeeConfig::NONE,
             t22_cfg,
         )
     } else {
         // swap SPL (A) -> T22 (B) so T22 is output
         (
-            ps_200.vault_0_amount - ps_200.protocol_fees_token_0 - ps_200.fund_fees_token_0 - ps_200.creator_fees_token_0,
-            ps_200.vault_1_amount - ps_200.protocol_fees_token_1 - ps_200.fund_fees_token_1 - ps_200.creator_fees_token_1,
+            ps_200.vault_0_amount
+                - ps_200.protocol_fees_token_0
+                - ps_200.fund_fees_token_0
+                - ps_200.creator_fees_token_0,
+            ps_200.vault_1_amount
+                - ps_200.protocol_fees_token_1
+                - ps_200.fund_fees_token_1
+                - ps_200.creator_fees_token_1,
             TransferFeeConfig::NONE,
             t22_cfg,
         )
@@ -875,7 +923,13 @@ fn transfer_fee_0_200_10000_bps_epoch_transition_inverse_and_6029_overflow() {
             !t22_is_a,
             &ps_200,
             None,
-            SwapBaseOutIx::new(expected_exact_out.gross_user_amount_in, target_t22_net_out, 0, 0, 0),
+            SwapBaseOutIx::new(
+                expected_exact_out.gross_user_amount_in,
+                target_t22_net_out,
+                0,
+                0,
+                0,
+            ),
         )],
     );
     let post_t22_user = read_token_amount(&svm, if t22_is_a { &ua } else { &ub });
@@ -958,7 +1012,12 @@ fn transfer_fee_0_200_10000_bps_epoch_transition_inverse_and_6029_overflow() {
         &mut svm,
         &payer,
         &[],
-        &[ix_t22_set_transfer_fee(&mint_100.pubkey(), &payer.pubkey(), 250, 2_000)],
+        &[ix_t22_set_transfer_fee(
+            &mint_100.pubkey(),
+            &payer.pubkey(),
+            250,
+            2_000,
+        )],
     );
     let mut clock = svm.get_sysvar::<Clock>();
     clock.epoch = current_epoch + 2;
@@ -1112,7 +1171,10 @@ fn interest_bearing_scaled_ui_raw_principal_conservation_and_6048_conflict() {
         )],
     );
     let post_u_out = read_token_amount(&svm, if t22_is_0 { &u1 } else { &u0 });
-    assert!(post_u_out - pre_u_out < 1_000_000, "curve math must use raw principal, not 500x UI multiplier");
+    assert!(
+        post_u_out - pre_u_out < 1_000_000,
+        "curve math must use raw principal, not 500x UI multiplier"
+    );
 
     let pool_after_swap = read_pool_state(&svm, &pool_state);
     send_tx(
@@ -1242,9 +1304,20 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
         &payer,
         &[&memo_dst],
         &[
-            create_account_ix(&payer.pubkey(), &memo_dst.pubkey(), rent, len as u64, &TOKEN_2022_ID),
+            create_account_ix(
+                &payer.pubkey(),
+                &memo_dst.pubkey(),
+                rent,
+                len as u64,
+                &TOKEN_2022_ID,
+            ),
             ix_initialize_immutable_owner(&TOKEN_2022_ID, &memo_dst.pubkey()),
-            ix_initialize_account3(&TOKEN_2022_ID, &memo_dst.pubkey(), &bare_t22.pubkey(), &payer.pubkey()),
+            ix_initialize_account3(
+                &TOKEN_2022_ID,
+                &memo_dst.pubkey(),
+                &bare_t22.pubkey(),
+                &payer.pubkey(),
+            ),
             ix_t22_enable_memo_transfer(&memo_dst.pubkey(), &payer.pubkey()),
         ],
     );
@@ -1260,7 +1333,8 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
         None,
         SwapBaseInIx::new(500_000, 1, 0, 0, 0),
     );
-    let err_no_memo = send_tx_expect_err(&mut svm, &payer, &[], std::slice::from_ref(&swap_direct_ix));
+    let err_no_memo =
+        send_tx_expect_err(&mut svm, &payer, &[], std::slice::from_ref(&swap_direct_ix));
     assert_raw_custom_err(err_no_memo, 36);
 
     // Note on Agave runtime semantics (`sol_get_processed_sibling_instruction`):
@@ -1306,7 +1380,11 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
         &mut svm,
         &payer,
         &[],
-        &[swap_via_ata, ix_spl_memo(&payer.pubkey(), b"pair:v1"), xfer_to_memo],
+        &[
+            swap_via_ata,
+            ix_spl_memo(&payer.pubkey(), b"pair:v1"),
+            xfer_to_memo,
+        ],
     );
     assert_eq!(read_token_amount(&svm, &memo_dst.pubkey()), 100_000);
 }
@@ -1350,7 +1428,13 @@ fn cpi_guard_user_source_reverts_custom_42_and_succeeds_via_delegate_approve_rev
         &payer,
         &[&guarded_src],
         &[
-            create_account_ix(&payer.pubkey(), &guarded_src.pubkey(), rent, len as u64, &TOKEN_2022_ID),
+            create_account_ix(
+                &payer.pubkey(),
+                &guarded_src.pubkey(),
+                rent,
+                len as u64,
+                &TOKEN_2022_ID,
+            ),
             ix_initialize_immutable_owner(&TOKEN_2022_ID, &guarded_src.pubkey()),
             ix_initialize_account3(
                 &TOKEN_2022_ID,
@@ -1417,7 +1501,10 @@ fn cpi_guard_user_source_reverts_custom_42_and_succeeds_via_delegate_approve_rev
             ix_t22_revoke(&guarded_src.pubkey(), &payer.pubkey()),
         ],
     );
-    assert_eq!(pre_src - read_token_amount(&svm, &guarded_src.pubkey()), 500_000);
+    assert_eq!(
+        pre_src - read_token_amount(&svm, &guarded_src.pubkey()),
+        500_000
+    );
 }
 
 // ── 6. Vault ImmutableOwner & Dynamic Sizing ─────────────────────────────────
@@ -1427,17 +1514,52 @@ fn vault_immutable_owner_enforcement_and_dynamic_vault_sizing() {
     let (mut svm, payer, amm_config) = setup_env();
 
     // 6A. Bare Token-2022 -> 170 B vault; TransferFeeConfig -> 182 B vault
-    let bare = create_custom_t22_mint(&mut svm, &payer, BASE_MINT_LEN, 0, |_| vec![], 6, &payer.pubkey(), None, |_| vec![]);
+    let bare = create_custom_t22_mint(
+        &mut svm,
+        &payer,
+        BASE_MINT_LEN,
+        0,
+        |_| vec![],
+        6,
+        &payer.pubkey(),
+        None,
+        |_| vec![],
+    );
     let fee = create_t22_mint_with_transfer_fee(&mut svm, &payer, &payer.pubkey(), 6, 100, 5_000);
     let ((m0, m1), (p0, p1), _) = pair_with_spl(&mut svm, &payer, bare.pubkey());
-    let (pool_bare, _, _, _, _) = launch_funded_pool(&mut svm, &payer, &amm_config, &m0, &m1, &p0, &p1, 10_000, 10_000, &[]);
+    let (pool_bare, _, _, _, _) = launch_funded_pool(
+        &mut svm,
+        &payer,
+        &amm_config,
+        &m0,
+        &m1,
+        &p0,
+        &p1,
+        10_000,
+        10_000,
+        &[],
+    );
     let bare_vault = derive_vault_pda(&pool_bare, &bare.pubkey()).0;
     let bare_vault_acc = svm.get_account(&bare_vault).unwrap();
     assert_eq!(bare_vault_acc.data.len(), ACCOUNT_IMMUTABLE_OWNER_LEN);
-    assert_eq!(u16::from_le_bytes([bare_vault_acc.data[166], bare_vault_acc.data[167]]), token_2022_extension::IMMUTABLE_OWNER);
+    assert_eq!(
+        u16::from_le_bytes([bare_vault_acc.data[166], bare_vault_acc.data[167]]),
+        token_2022_extension::IMMUTABLE_OWNER
+    );
 
     let ((fm0, fm1), (fp0, fp1), _) = pair_with_spl(&mut svm, &payer, fee.pubkey());
-    let (pool_fee, _, _, _, _) = launch_funded_pool(&mut svm, &payer, &amm_config, &fm0, &fm1, &fp0, &fp1, 10_000, 10_000, &[]);
+    let (pool_fee, _, _, _, _) = launch_funded_pool(
+        &mut svm,
+        &payer,
+        &amm_config,
+        &fm0,
+        &fm1,
+        &fp0,
+        &fp1,
+        10_000,
+        10_000,
+        &[],
+    );
     let fee_vault = derive_vault_pda(&pool_fee, &fee.pubkey()).0;
     assert_eq!(
         svm.get_account(&fee_vault).unwrap().data.len(),
@@ -1509,7 +1631,8 @@ fn transfer_hook_three_way_split_revoked_reactivatable_and_active() {
         None,
         |m| vec![ix_t22_set_authority_none(m, &payer.pubkey(), 10)], // revoke TransferHookProgramId
     );
-    let ((m0, m1), (p0, p1), hook_is_0) = pair_with_spl(&mut svm, &payer, revoked_hook_mint.pubkey());
+    let ((m0, m1), (p0, p1), hook_is_0) =
+        pair_with_spl(&mut svm, &payer, revoked_hook_mint.pubkey());
     let (pool_state, u0, u1, _, _) = launch_funded_pool(
         &mut svm,
         &payer,
@@ -1575,7 +1698,13 @@ fn transfer_hook_three_way_split_revoked_reactivatable_and_active() {
         &payer,
         166 + 4 + 64,
         0,
-        |m| vec![ix_t22_init_transfer_hook(m, Some(&payer.pubkey()), Some(&fake_hook_prog))],
+        |m| {
+            vec![ix_t22_init_transfer_hook(
+                m,
+                Some(&payer.pubkey()),
+                Some(&fake_hook_prog),
+            )]
+        },
         6,
         &payer.pubkey(),
         None,
@@ -1603,7 +1732,9 @@ fn transfer_hook_three_way_split_revoked_reactivatable_and_active() {
         ],
         1, // sandboxed_opt_in = 1
     )
-    .expect_err("active TransferHook must revert 6043 in M2 even with badge and sandboxed_opt_in=1");
+    .expect_err(
+        "active TransferHook must revert 6043 in M2 even with badge and sandboxed_opt_in=1",
+    );
     assert_custom_err(err_active, ProtocolError::UnapprovedTransferHook);
 }
 
@@ -1626,8 +1757,9 @@ fn tier2b_regulated_extensions_badge_gates_and_pausable_frozen_close_authority()
         |_| vec![],
     );
     let (pm, pp, p_is_0) = pair_with_spl(&mut svm, &payer, perm_mint.pubkey());
-    let err_missing = try_init_pool_with_extra(&mut svm, &payer, &amm_config, pm, pp, p_is_0, &[], 0)
-        .expect_err("PermanentDelegate without badge must fail 6044");
+    let err_missing =
+        try_init_pool_with_extra(&mut svm, &payer, &amm_config, pm, pp, p_is_0, &[], 0)
+            .expect_err("PermanentDelegate without badge must fail 6044");
     assert_custom_err(err_missing, ProtocolError::MissingSupportMintBadge);
 
     let bad_badge = seed_support_mint_badge(
@@ -1725,8 +1857,9 @@ fn tier2b_regulated_extensions_badge_gates_and_pausable_frozen_close_authority()
         |_| vec![],
     );
     let (fm, fp, f0) = pair_with_spl(&mut svm, &payer, frozen_with_fa.pubkey());
-    let err_frozen_missing = try_init_pool_with_extra(&mut svm, &payer, &amm_config, fm, fp, f0, &[], 0)
-        .expect_err("DefaultAccountState::Frozen without badge must fail 6044");
+    let err_frozen_missing =
+        try_init_pool_with_extra(&mut svm, &payer, &amm_config, fm, fp, f0, &[], 0)
+            .expect_err("DefaultAccountState::Frozen without badge must fail 6044");
     assert_custom_err(err_frozen_missing, ProtocolError::MissingSupportMintBadge);
 
     let frozen_wrong_badge = seed_support_mint_badge(
@@ -1783,8 +1916,9 @@ fn tier2b_regulated_extensions_badge_gates_and_pausable_frozen_close_authority()
         |_| vec![],
     );
     let (pam, pap, pa0) = pair_with_spl(&mut svm, &payer, pausable_mint.pubkey());
-    let err_pause_badge = try_init_pool_with_extra(&mut svm, &payer, &amm_config, pam, pap, pa0, &[], 0)
-        .expect_err("Pausable without badge must fail 6044");
+    let err_pause_badge =
+        try_init_pool_with_extra(&mut svm, &payer, &amm_config, pam, pap, pa0, &[], 0)
+            .expect_err("Pausable without badge must fail 6044");
     assert_custom_err(err_pause_badge, ProtocolError::MissingSupportMintBadge);
 
     let pause_badge = seed_support_mint_badge(
@@ -1983,13 +2117,16 @@ fn tier3_hard_blocks_nontransferable_confidential_custom_program_and_unknown_tlv
     ctf_only_data[44] = 6;
     ctf_only_data[45] = 1;
     ctf_only_data[165] = 1;
-    ctf_only_data.extend_from_slice(&token_2022_extension::CONFIDENTIAL_TRANSFER_FEE_CONFIG.to_le_bytes());
+    ctf_only_data
+        .extend_from_slice(&token_2022_extension::CONFIDENTIAL_TRANSFER_FEE_CONFIG.to_le_bytes());
     ctf_only_data.extend_from_slice(&129u16.to_le_bytes());
     ctf_only_data.extend_from_slice(&[0u8; 129]);
     svm.set_account(
         ctf_only_mint,
         Account {
-            lamports: svm.get_sysvar::<Rent>().minimum_balance(ctf_only_data.len()),
+            lamports: svm
+                .get_sysvar::<Rent>()
+                .minimum_balance(ctf_only_data.len()),
             data: ctf_only_data,
             owner: TOKEN_2022_ID,
             executable: false,
@@ -2036,7 +2173,9 @@ fn tier3_hard_blocks_nontransferable_confidential_custom_program_and_unknown_tlv
     svm.set_account(
         cmb_only_mint,
         Account {
-            lamports: svm.get_sysvar::<Rent>().minimum_balance(cmb_only_data.len()),
+            lamports: svm
+                .get_sysvar::<Rent>()
+                .minimum_balance(cmb_only_data.len()),
             data: cmb_only_data,
             owner: TOKEN_2022_ID,
             executable: false,
@@ -2068,9 +2207,17 @@ fn tier3_hard_blocks_nontransferable_confidential_custom_program_and_unknown_tlv
     .unwrap();
     let other_spl = create_spl_mint(&mut svm, &payer, &payer.pubkey(), 6);
     let (mints, progs, is0) = if custom_mint.to_bytes() < other_spl.pubkey().to_bytes() {
-        ((custom_mint, other_spl.pubkey()), (custom_prog, SPL_TOKEN_ID), true)
+        (
+            (custom_mint, other_spl.pubkey()),
+            (custom_prog, SPL_TOKEN_ID),
+            true,
+        )
     } else {
-        ((other_spl.pubkey(), custom_mint), (SPL_TOKEN_ID, custom_prog), false)
+        (
+            (other_spl.pubkey(), custom_mint),
+            (SPL_TOKEN_ID, custom_prog),
+            false,
+        )
     };
     let err = try_init_pool_with_extra(&mut svm, &payer, &amm_config, mints, progs, is0, &[], 0)
         .expect_err("non-SPL token program must revert 6042");

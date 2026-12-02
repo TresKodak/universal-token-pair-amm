@@ -114,18 +114,24 @@ pub fn dispatch_instruction(accounts: &[AccountInfo], data: &[u8]) -> ProgramRes
         return events::process_self_cpi_event_receiver(accounts, data);
     }
 
-    let (&opcode, _) = data
-        .split_first()
-        .ok_or(to_program_error(ProtocolError::InvalidInstructionDiscriminant))?;
+    let (&opcode, _) = data.split_first().ok_or(to_program_error(
+        ProtocolError::InvalidInstructionDiscriminant,
+    ))?;
 
     match opcode {
         IX_LOCK_LP => instructions::lock_lp::process_lock_lp(accounts, data),
-        IX_CLAIM_LOCKED_FEE => instructions::claim_locked_fee::process_claim_locked_fee(accounts, data),
-        IX_UNLOCK_VESTED_LP => instructions::unlock_vested_lp::process_unlock_vested_lp(accounts, data),
+        IX_CLAIM_LOCKED_FEE => {
+            instructions::claim_locked_fee::process_claim_locked_fee(accounts, data)
+        }
+        IX_UNLOCK_VESTED_LP => {
+            instructions::unlock_vested_lp::process_unlock_vested_lp(accounts, data)
+        }
         IX_COLLECT_EXCESS_LAMPORTS => {
             instructions::collect_excess_lamports::process_collect_excess_lamports(accounts, data)
         }
-        _ => Err(to_program_error(ProtocolError::InvalidInstructionDiscriminant)),
+        _ => Err(to_program_error(
+            ProtocolError::InvalidInstructionDiscriminant,
+        )),
     }
 }
 
@@ -232,15 +238,21 @@ mod tests {
     fn dispatch_rejects_unknown_opcodes_and_spoofed_self_cpi() {
         assert_eq!(
             dispatch_instruction(&[], &[]),
-            Err(ProgramError::Custom(ProtocolError::InvalidInstructionDiscriminant.code()))
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidInstructionDiscriminant.code()
+            ))
         );
         assert_eq!(
             dispatch_instruction(&[], &[0x00]),
-            Err(ProgramError::Custom(ProtocolError::InvalidInstructionDiscriminant.code()))
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidInstructionDiscriminant.code()
+            ))
         );
         assert_eq!(
             dispatch_instruction(&[], &[0x0B]),
-            Err(ProgramError::Custom(ProtocolError::InvalidInstructionDiscriminant.code()))
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidInstructionDiscriminant.code()
+            ))
         );
 
         let mut spoofed_event = [0u8; 24];
@@ -248,7 +260,9 @@ mod tests {
         spoofed_event[8..16].copy_from_slice(&LP_LOCK_EVENT_DISCRIMINATOR);
         assert_eq!(
             dispatch_instruction(&[], &spoofed_event),
-            Err(ProgramError::Custom(ProtocolError::UnauthorizedEventEmission.code()))
+            Err(ProgramError::Custom(
+                ProtocolError::UnauthorizedEventEmission.code()
+            ))
         );
     }
 
@@ -260,7 +274,9 @@ mod tests {
         payload[8..16].copy_from_slice(&1_000u64.to_le_bytes());
         assert_eq!(
             instructions::lock_lp::decode_lock_lp_ix(&payload),
-            Err(ProgramError::Custom(ProtocolError::InvalidVestingSchedule.code()))
+            Err(ProgramError::Custom(
+                ProtocolError::InvalidVestingSchedule.code()
+            ))
         );
     }
 }

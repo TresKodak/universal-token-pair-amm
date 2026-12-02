@@ -133,20 +133,36 @@ impl PoolFixture {
             if ka.pubkey().to_bytes() < kb.pubkey().to_bytes() {
                 break (
                     ka,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     6u8,
                     kb,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     6u8,
                 );
             }
             if is_t22_0 == is_t22_1 && bps_0 == bps_1 && max_fee_0 == max_fee_1 {
                 break (
                     kb,
-                    if is_t22_0 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_0 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     6u8,
                     ka,
-                    if is_t22_1 { TOKEN_2022_ID } else { SPL_TOKEN_ID },
+                    if is_t22_1 {
+                        TOKEN_2022_ID
+                    } else {
+                        SPL_TOKEN_ID
+                    },
                     6u8,
                 );
             }
@@ -228,19 +244,7 @@ impl PoolFixture {
 
 #[test]
 fn canonical_pda_random_keypair_and_twap_initialization() {
-    let mut f = PoolFixture::new(
-        false,
-        false,
-        0,
-        0,
-        0,
-        0,
-        3,
-        1,
-        10_000_000,
-        20_000_000,
-        0,
-    );
+    let mut f = PoolFixture::new(false, false, 0, 0, 0, 0, 3, 1, 10_000_000, 20_000_000, 0);
     let (pool, twap) = read_extended_pool_state(&f.svm, &f.pool_state);
     assert_eq!(pool.has_twap, 1);
     assert_eq!(pool.compounding_rate, 1_000_000);
@@ -286,7 +290,12 @@ fn canonical_pda_random_keypair_and_twap_initialization() {
         InitializeIx::new(0, 1, 0, 0, 0, 0, 0, 0, 500, 10_000_000, 10_000_000, 0),
         &[],
     );
-    send_tx(&mut f.svm, &f.payer, &[&rand_pool, &rand_creator_lp], &[ok_ix]);
+    send_tx(
+        &mut f.svm,
+        &f.payer,
+        &[&rand_pool, &rand_creator_lp],
+        &[ok_ix],
+    );
     let rand_state = read_pool_state(&f.svm, &rand_pool.pubkey());
     assert_eq!(rand_state.addressing_mode, 1);
     assert_eq!(rand_state.pool_bump, 0);
@@ -317,7 +326,11 @@ fn canonical_pda_random_keypair_and_twap_initialization() {
 fn rejects_identical_and_inverted_mints_6004_6005() {
     let mut f = PoolFixture::new(false, false, 0, 0, 0, 0, 3, 0, 10_000_000, 10_000_000, 0);
     let kp = Keypair::new();
-    let lp = derive_ata(&f.payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&kp.pubkey()).0);
+    let lp = derive_ata(
+        &f.payer.pubkey(),
+        &SPL_TOKEN_ID,
+        &derive_lp_mint_pda(&kp.pubkey()).0,
+    );
 
     // Identical mints -> 6004
     let eq_ix = build_initialize_ix(
@@ -475,7 +488,9 @@ fn enforces_open_time_30d_cap_and_pre_open_swap_block_6006_6007() {
 
     // Pre-open non-creator Deposit -> 6007, while creator Deposit succeeds!
     let other = Keypair::new();
-    f.svm.airdrop(&other.pubkey(), 2 * LAMPORTS_PER_SOL).unwrap();
+    f.svm
+        .airdrop(&other.pubkey(), 2 * LAMPORTS_PER_SOL)
+        .unwrap();
     let o0 = create_ata_and_fund(
         &mut f.svm,
         &f.payer,
@@ -583,17 +598,18 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
     uninit_state.open_time = now;
     uninit_state.created_at = now;
 
-    f.svm.set_account(
-        pool_pda,
-        Account {
-            lamports: rent.minimum_balance(PoolState::LEN),
-            data: uninit_state.as_bytes().to_vec(),
-            owner: Address::new_from_array(universal_amm::ID),
-            executable: false,
-            rent_epoch: 0,
-        },
-    )
-    .unwrap();
+    f.svm
+        .set_account(
+            pool_pda,
+            Account {
+                lamports: rent.minimum_balance(PoolState::LEN),
+                data: uninit_state.as_bytes().to_vec(),
+                owner: Address::new_from_array(universal_amm::ID),
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
 
     // Seed empty 82B SPL lp_mint (mint_authority = auth_pda, supply = 0, decimals = 9)
     let mut lp_mint_data = vec![0u8; BASE_MINT_LEN];
@@ -601,17 +617,18 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
     lp_mint_data[4..36].copy_from_slice(auth_pda.as_ref());
     lp_mint_data[44] = 9;
     lp_mint_data[45] = 1;
-    f.svm.set_account(
-        lp_mint_pda,
-        Account {
-            lamports: rent.minimum_balance(BASE_MINT_LEN),
-            data: lp_mint_data,
-            owner: SPL_TOKEN_ID,
-            executable: false,
-            rent_epoch: 0,
-        },
-    )
-    .unwrap();
+    f.svm
+        .set_account(
+            lp_mint_pda,
+            Account {
+                lamports: rent.minimum_balance(BASE_MINT_LEN),
+                data: lp_mint_data,
+                owner: SPL_TOKEN_ID,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
 
     // Seed empty 165B SPL vaults owned by auth_pda
     for (vpda, mint) in [(v0_pda, f.mint_0), (v1_pda, f.mint_1)] {
@@ -619,17 +636,18 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
         vdata[0..32].copy_from_slice(mint.as_ref());
         vdata[32..64].copy_from_slice(auth_pda.as_ref());
         vdata[108] = 1;
-        f.svm.set_account(
-            vpda,
-            Account {
-                lamports: rent.minimum_balance(BASE_ACCOUNT_LEN),
-                data: vdata,
-                owner: SPL_TOKEN_ID,
-                executable: false,
-                rent_epoch: 0,
-            },
-        )
-        .unwrap();
+        f.svm
+            .set_account(
+                vpda,
+                Account {
+                    lamports: rent.minimum_balance(BASE_ACCOUNT_LEN),
+                    data: vdata,
+                    owner: SPL_TOKEN_ID,
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )
+            .unwrap();
     }
 
     // Before 24h grace period expires -> 6018
@@ -660,7 +678,10 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
     send_tx(&mut f.svm, &stranger, &[], &[cleanup_ok]);
     let creator_lamports_after = f.svm.get_account(&f.payer.pubkey()).unwrap().lamports;
     assert!(creator_lamports_after > creator_lamports_before);
-    assert!(f.svm.get_account(&pool_pda).is_none_or(|a| a.data.is_empty()));
+    assert!(f
+        .svm
+        .get_account(&pool_pda)
+        .is_none_or(|a| a.data.is_empty()));
     assert!(f.svm.get_account(&v0_pda).is_none_or(|a| a.data.is_empty()));
     assert!(f.svm.get_account(&v1_pda).is_none_or(|a| a.data.is_empty()));
     // Existing 82B zero-supply lp_mint PDA remains on-chain!
@@ -685,7 +706,10 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
     send_tx(&mut f.svm, &f.payer, &[], &[reinit_ix]);
     let reinit_pool = read_pool_state(&f.svm, &pool_pda);
     assert_eq!(reinit_pool.lp_supply, 10_000_000);
-    assert_eq!(read_mint_supply(&f.svm, &lp_mint_pda), 10_000_000 - MINIMUM_LIQUIDITY);
+    assert_eq!(
+        read_mint_supply(&f.svm, &lp_mint_pda),
+        10_000_000 - MINIMUM_LIQUIDITY
+    );
 }
 
 #[test]
@@ -720,8 +744,14 @@ fn minimum_liquidity_lock_and_supply_reconciliation_6020() {
     let pool = read_pool_state(&f.svm, &f.pool_state);
     let lp_mint = Address::new_from_array(pool.lp_mint);
     assert_eq!(pool.lp_supply, 10_000_000);
-    assert_eq!(read_token_amount(&f.svm, &f.creator_lp), 10_000_000 - MINIMUM_LIQUIDITY);
-    assert_eq!(read_mint_supply(&f.svm, &lp_mint), 10_000_000 - MINIMUM_LIQUIDITY);
+    assert_eq!(
+        read_token_amount(&f.svm, &f.creator_lp),
+        10_000_000 - MINIMUM_LIQUIDITY
+    );
+    assert_eq!(
+        read_mint_supply(&f.svm, &lp_mint),
+        10_000_000 - MINIMUM_LIQUIDITY
+    );
 
     // Deposit + Withdraw reconciliation
     let dep_ix = build_deposit_ix(
@@ -829,7 +859,11 @@ fn enforces_ar_m1_001_fee_split_ar_m1_008_modes_and_referral_carve_out() {
     // `AR-M1-008`: QuoteOnlyToken0 (1) and QuoteOnlyToken1 (2) MUST fail with 6017.
     for bad_mode in [1u8, 2u8] {
         let kp = Keypair::new();
-        let lp = derive_ata(&f.payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&kp.pubkey()).0);
+        let lp = derive_ata(
+            &f.payer.pubkey(),
+            &SPL_TOKEN_ID,
+            &derive_lp_mint_pda(&kp.pubkey()).0,
+        );
         let ix = build_initialize_ix(
             &f.payer.pubkey(),
             &f.amm_config,
@@ -842,7 +876,9 @@ fn enforces_ar_m1_001_fee_split_ar_m1_008_modes_and_referral_carve_out() {
             &lp,
             &f.prog_0,
             &f.prog_1,
-            InitializeIx::new(0, 1, bad_mode, 0, 0, 0, 0, 0, 500, 10_000_000, 10_000_000, 0),
+            InitializeIx::new(
+                0, 1, bad_mode, 0, 0, 0, 0, 0, 500, 10_000_000, 10_000_000, 0,
+            ),
         );
         assert_custom_err(
             send_tx_expect_err(&mut f.svm, &f.payer, &[&kp], &[ix]),
@@ -851,9 +887,12 @@ fn enforces_ar_m1_001_fee_split_ar_m1_008_modes_and_referral_carve_out() {
     }
 
     // Create a second identical pool (nonce = 1) to compare unreferred vs referred swaps head-to-head.
-    let (pool_ref, _) =
-        derive_canonical_pool_pda(0, &f.amm_config, &f.mint_0, &f.mint_1, 1);
-    let lp_ref = derive_ata(&f.payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&pool_ref).0);
+    let (pool_ref, _) = derive_canonical_pool_pda(0, &f.amm_config, &f.mint_0, &f.mint_1, 1);
+    let lp_ref = derive_ata(
+        &f.payer.pubkey(),
+        &SPL_TOKEN_ID,
+        &derive_lp_mint_pda(&pool_ref).0,
+    );
     let init_ref = build_initialize_ix(
         &f.payer.pubkey(),
         &f.amm_config,
@@ -936,7 +975,10 @@ fn enforces_ar_m1_001_fee_split_ar_m1_008_modes_and_referral_carve_out() {
     let post_a = read_pool_state(&f.svm, &f.pool_state);
     let post_b = read_pool_state(&f.svm, &pool_ref);
     assert_eq!(post_a.protocol_fees_token_0, quote.protocol_fee);
-    assert_eq!(post_b.protocol_fees_token_0, quote.protocol_fee - expected_ref_fee);
+    assert_eq!(
+        post_b.protocol_fees_token_0,
+        quote.protocol_fee - expected_ref_fee
+    );
     assert_eq!(post_a.fund_fees_token_0, quote.fund_fee);
     assert_eq!(post_a.creator_fees_token_0, quote.creator_fee);
 
@@ -997,10 +1039,46 @@ fn protocol_fund_and_creator_fee_claims_enforce_canonical_atas() {
     );
 
     let pool = read_pool_state(&f.svm, &f.pool_state);
-    let proto_0 = create_ata_and_fund(&mut f.svm, &f.payer, &f.protocol_owner.pubkey(), &f.mint_0, &f.prog_0, None, 0, 6);
-    let proto_1 = create_ata_and_fund(&mut f.svm, &f.payer, &f.protocol_owner.pubkey(), &f.mint_1, &f.prog_1, None, 0, 6);
-    let fund_0 = create_ata_and_fund(&mut f.svm, &f.payer, &f.fund_owner.pubkey(), &f.mint_0, &f.prog_0, None, 0, 6);
-    let fund_1 = create_ata_and_fund(&mut f.svm, &f.payer, &f.fund_owner.pubkey(), &f.mint_1, &f.prog_1, None, 0, 6);
+    let proto_0 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.protocol_owner.pubkey(),
+        &f.mint_0,
+        &f.prog_0,
+        None,
+        0,
+        6,
+    );
+    let proto_1 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.protocol_owner.pubkey(),
+        &f.mint_1,
+        &f.prog_1,
+        None,
+        0,
+        6,
+    );
+    let fund_0 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.fund_owner.pubkey(),
+        &f.mint_0,
+        &f.prog_0,
+        None,
+        0,
+        6,
+    );
+    let fund_1 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.fund_owner.pubkey(),
+        &f.mint_1,
+        &f.prog_1,
+        None,
+        0,
+        6,
+    );
 
     // Non-canonical SPL token account owned by protocol_owner MUST revert with 6003.
     let rogue_proto_0 = universal_amm_litesvm_tests::create_spl_account(
@@ -1046,7 +1124,10 @@ fn protocol_fund_and_creator_fee_claims_enforce_canonical_atas() {
     );
     let meta = send_tx(&mut f.svm, &f.ops_authority, &[], &[ok_proto_ix]);
     assert_eq!(decode_events_from_meta(&meta).len(), 2);
-    assert_eq!(read_token_amount(&f.svm, &proto_0), pool.protocol_fees_token_0);
+    assert_eq!(
+        read_token_amount(&f.svm, &proto_0),
+        pool.protocol_fees_token_0
+    );
     assert_eq!(read_token_amount(&f.svm, &fund_0), pool.fund_fees_token_0);
 
     // Creator fee claim: non-canonical ATA owned by creator fails 6003; canonical ATA succeeds permissionlessly!
@@ -1079,7 +1160,10 @@ fn protocol_fund_and_creator_fee_claims_enforce_canonical_atas() {
         &f.creator_1,
     );
     send_tx(&mut f.svm, &crank, &[], &[ok_creator_ix]);
-    assert_eq!(read_token_amount(&f.svm, &f.creator_0) - pre_c0, pool.creator_fees_token_0);
+    assert_eq!(
+        read_token_amount(&f.svm, &f.creator_0) - pre_c0,
+        pool.creator_fees_token_0
+    );
 
     let post = read_pool_state(&f.svm, &f.pool_state);
     let r0_after = effective_reserves(
@@ -1096,17 +1180,7 @@ fn protocol_fund_and_creator_fee_claims_enforce_canonical_atas() {
 fn swap_base_in_and_out_exact_slippage_boundaries_and_token_2022_transfer_fees() {
     // Test Token-2022 (200 bps, max_fee 1_000_000) <-> Token-2022 (150 bps, max_fee 1_000_000)
     let mut f = PoolFixture::new(
-        true,
-        true,
-        200,
-        1_000_000,
-        150,
-        1_000_000,
-        3,
-        0,
-        50_000_000,
-        50_000_000,
-        0,
+        true, true, 200, 1_000_000, 150, 1_000_000, 3, 0, 50_000_000, 50_000_000, 0,
     );
     let pool = read_pool_state(&f.svm, &f.pool_state);
     let fee_cfg = FeeConfig::with_protocol_split(2_500, 120_000, 80_000, 500).unwrap();
@@ -1225,17 +1299,7 @@ fn swap_base_in_and_out_exact_slippage_boundaries_and_token_2022_transfer_fees()
 
     // 3. TransferFeeCalculationOverflow (6029) when desired_net_out + max_fee > u64::MAX
     let mut f_max = PoolFixture::new(
-        false,
-        true,
-        0,
-        0,
-        200,
-        1_000_000,
-        3,
-        0,
-        50_000_000,
-        50_000_000,
-        0,
+        false, true, 0, 0, 200, 1_000_000, 3, 0, 50_000_000, 50_000_000, 0,
     );
     let pool_max = read_pool_state(&f_max.svm, &f_max.pool_state);
     let overflow_out = build_swap_base_out_ix(
@@ -1256,7 +1320,13 @@ fn swap_base_in_and_out_exact_slippage_boundaries_and_token_2022_transfer_fees()
     // 4. SPL <-> SPL SwapBaseIn & SwapBaseOut exact 1-unit slippage boundary
     let mut f_spl = PoolFixture::new(false, false, 0, 0, 0, 0, 3, 0, 50_000_000, 50_000_000, 0);
     let p_spl = read_pool_state(&f_spl.svm, &f_spl.pool_state);
-    let q_spl_out = swap_base_output(1_000_000, p_spl.vault_0_amount, p_spl.vault_1_amount, &fee_cfg).unwrap();
+    let q_spl_out = swap_base_output(
+        1_000_000,
+        p_spl.vault_0_amount,
+        p_spl.vault_1_amount,
+        &fee_cfg,
+    )
+    .unwrap();
     let bad_spl_out = build_swap_base_out_ix(
         &f_spl.payer.pubkey(),
         &f_spl.pool_state,
@@ -1416,8 +1486,22 @@ fn emit_cpi_anti_spoofing_10kb_log_immunity_and_spl_swap_cu_under_35k() {
 #[allow(deprecated)]
 fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
     for (label, lpby, eff_lpb, max_lean, exact_t22_lean, exact_t22_twap) in [
-        ("Step 2 (5,080 L/B)", 2_540u64, 5_080u64, 8_834_120u64, 8_834_120u64, 12_085_320u64),
-        ("Step 5 (696 L/B)", 348u64, 696u64, 1_210_344u64, 1_210_344u64, 1_655_784u64),
+        (
+            "Step 2 (5,080 L/B)",
+            2_540u64,
+            5_080u64,
+            8_834_120u64,
+            8_834_120u64,
+            12_085_320u64,
+        ),
+        (
+            "Step 5 (696 L/B)",
+            348u64,
+            696u64,
+            1_210_344u64,
+            1_210_344u64,
+            1_655_784u64,
+        ),
     ] {
         // Lean SPL<->SPL
         let mut svm = setup_svm_with_universal_amm().0;
@@ -1447,11 +1531,34 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
             create_spl_mint(&mut svm, &payer, &payer.pubkey(), 6),
             create_spl_mint(&mut svm, &payer, &payer.pubkey(), 6),
         );
-        let c0 = create_ata_and_fund(&mut svm, &payer, &payer.pubkey(), &m0.pubkey(), &SPL_TOKEN_ID, Some(&payer), 100_000_000, 6);
-        let c1 = create_ata_and_fund(&mut svm, &payer, &payer.pubkey(), &m1.pubkey(), &SPL_TOKEN_ID, Some(&payer), 100_000_000, 6);
+        let c0 = create_ata_and_fund(
+            &mut svm,
+            &payer,
+            &payer.pubkey(),
+            &m0.pubkey(),
+            &SPL_TOKEN_ID,
+            Some(&payer),
+            100_000_000,
+            6,
+        );
+        let c1 = create_ata_and_fund(
+            &mut svm,
+            &payer,
+            &payer.pubkey(),
+            &m1.pubkey(),
+            &SPL_TOKEN_ID,
+            Some(&payer),
+            100_000_000,
+            6,
+        );
 
-        let (pool_lean, _) = derive_canonical_pool_pda(0, &amm_config, &m0.pubkey(), &m1.pubkey(), 0);
-        let lp_lean = derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&pool_lean).0);
+        let (pool_lean, _) =
+            derive_canonical_pool_pda(0, &amm_config, &m0.pubkey(), &m1.pubkey(), 0);
+        let lp_lean = derive_ata(
+            &payer.pubkey(),
+            &SPL_TOKEN_ID,
+            &derive_lp_mint_pda(&pool_lean).0,
+        );
         send_tx(
             &mut svm,
             &payer,
@@ -1481,7 +1588,10 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
         .iter()
         .map(|k| svm.get_account(k).unwrap().lamports)
         .sum();
-        assert!(spl_total <= max_lean, "{label}: SPL lean {spl_total} > {max_lean}");
+        assert!(
+            spl_total <= max_lean,
+            "{label}: SPL lean {spl_total} > {max_lean}"
+        );
         assert_eq!(spl_total, 1_729 * eff_lpb);
 
         // Bare Token-2022 <-> Token-2022 Lean (1,739B) and TWAP (2,379B)
@@ -1497,16 +1607,45 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
                 &payer,
                 &[kp],
                 &[
-                    create_account_ix(&payer.pubkey(), &kp.pubkey(), mint_rent, BASE_MINT_LEN as u64, &TOKEN_2022_ID),
+                    create_account_ix(
+                        &payer.pubkey(),
+                        &kp.pubkey(),
+                        mint_rent,
+                        BASE_MINT_LEN as u64,
+                        &TOKEN_2022_ID,
+                    ),
                     ix_initialize_mint2(&TOKEN_2022_ID, &kp.pubkey(), 6, &payer.pubkey(), None),
                 ],
             );
         }
-        let tc0 = create_ata_and_fund(&mut svm, &payer, &payer.pubkey(), &t0.pubkey(), &TOKEN_2022_ID, Some(&payer), 100_000_000, 6);
-        let tc1 = create_ata_and_fund(&mut svm, &payer, &payer.pubkey(), &t1.pubkey(), &TOKEN_2022_ID, Some(&payer), 100_000_000, 6);
+        let tc0 = create_ata_and_fund(
+            &mut svm,
+            &payer,
+            &payer.pubkey(),
+            &t0.pubkey(),
+            &TOKEN_2022_ID,
+            Some(&payer),
+            100_000_000,
+            6,
+        );
+        let tc1 = create_ata_and_fund(
+            &mut svm,
+            &payer,
+            &payer.pubkey(),
+            &t1.pubkey(),
+            &TOKEN_2022_ID,
+            Some(&payer),
+            100_000_000,
+            6,
+        );
 
-        let (pool_t22_lean, _) = derive_canonical_pool_pda(0, &amm_config, &t0.pubkey(), &t1.pubkey(), 0);
-        let lp_t22_lean = derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&pool_t22_lean).0);
+        let (pool_t22_lean, _) =
+            derive_canonical_pool_pda(0, &amm_config, &t0.pubkey(), &t1.pubkey(), 0);
+        let lp_t22_lean = derive_ata(
+            &payer.pubkey(),
+            &SPL_TOKEN_ID,
+            &derive_lp_mint_pda(&pool_t22_lean).0,
+        );
         send_tx(
             &mut svm,
             &payer,
@@ -1538,8 +1677,13 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
         .sum();
         assert_eq!(t22_lean_total, exact_t22_lean);
 
-        let (pool_t22_twap, _) = derive_canonical_pool_pda(0, &amm_config, &t0.pubkey(), &t1.pubkey(), 1);
-        let lp_t22_twap = derive_ata(&payer.pubkey(), &SPL_TOKEN_ID, &derive_lp_mint_pda(&pool_t22_twap).0);
+        let (pool_t22_twap, _) =
+            derive_canonical_pool_pda(0, &amm_config, &t0.pubkey(), &t1.pubkey(), 1);
+        let lp_t22_twap = derive_ata(
+            &payer.pubkey(),
+            &SPL_TOKEN_ID,
+            &derive_lp_mint_pda(&pool_t22_twap).0,
+        );
         send_tx(
             &mut svm,
             &payer,

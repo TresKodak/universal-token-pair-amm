@@ -2,7 +2,10 @@
 //! isolation math, and CLMM full-range permanent-lock validation.
 
 use amm_abi::{LockMode, ProtocolError, PubkeyBytes, ZERO_PUBKEY};
-use amm_math::{isqrt_u256, mul_div_ceil, mul_div_ceil_u256, mul_div_floor, withdraw_liquidity_floor, MathError, U256};
+use amm_math::{
+    isqrt_u256, mul_div_ceil, mul_div_ceil_u256, mul_div_floor, withdraw_liquidity_floor,
+    MathError, U256,
+};
 
 /// Canonical 8-byte discriminator and exact byte length of the Bounded/CLMM position header
 /// passed as optional Account 13 on `LockLp` when `pool.curve_type == BoundedClmm && lock_mode == 0`.
@@ -215,7 +218,9 @@ pub struct UnlockVestedPlan {
 /// - Guarantees `FeeKeyNft` fee claims never accelerate principal vesting.
 /// - Guarantees principal unlocks never confiscate accrued compounding fees.
 #[inline]
-pub fn compute_unlock_vested_lp(params: UnlockVestedParams) -> Result<UnlockVestedPlan, ProtocolError> {
+pub fn compute_unlock_vested_lp(
+    params: UnlockVestedParams,
+) -> Result<UnlockVestedPlan, ProtocolError> {
     match LockMode::from_u8(params.lock_mode) {
         Some(LockMode::Permanent) => return Err(ProtocolError::LockIsPermanent),
         Some(LockMode::CliffLinearVesting) => {}
@@ -460,15 +465,8 @@ mod tests {
             Err(ProtocolError::TightRangePermanentLockForbidden)
         );
 
-        let inverted_ticks = encode_clmm_pos(
-            CLMM_POSITION_DISCRIMINATOR,
-            pool,
-            mint,
-            100,
-            100,
-            100,
-            100,
-        );
+        let inverted_ticks =
+            encode_clmm_pos(CLMM_POSITION_DISCRIMINATOR, pool, mint, 100, 100, 100, 100);
         assert_eq!(
             validate_clmm_full_range_position(&inverted_ticks, &pool, &mint),
             Err(ProtocolError::TightRangePermanentLockForbidden)
@@ -549,7 +547,8 @@ mod tests {
         // Pool starts with R0 = R1 = 20_000, lp_supply = 20_000 (sqrt_k = 20_000).
         // Locker locks 10_000 LP (50% of pool -> K_0 = 10_000) for [start=0, cliff=0, end=100].
         let initial_locked_lp = 10_000u64;
-        let k_0 = compute_locked_sqrt_k_principal(initial_locked_lp, 20_000, 20_000, 20_000).unwrap();
+        let k_0 =
+            compute_locked_sqrt_k_principal(initial_locked_lp, 20_000, 20_000, 20_000).unwrap();
         assert_eq!(k_0, 10_000);
 
         // Compounding swap fees quadruple pool sqrt(k): R0 = R1 = 80_000 (sqrt_k = 80_000), lp_supply = 20_000.
@@ -576,7 +575,10 @@ mod tests {
         let post_claim_r0 = r0_4x - claim_a.gross_0;
         let post_claim_r1 = r1_4x - claim_a.gross_1;
         let post_claim_supply = lp_supply_4x - claim_a.lp_fee_shares;
-        assert_eq!((post_claim_r0, post_claim_r1, post_claim_supply), (50_000, 50_000, 12_500));
+        assert_eq!(
+            (post_claim_r0, post_claim_r1, post_claim_supply),
+            (50_000, 50_000, 12_500)
+        );
 
         let unlock_a = compute_unlock_vested_lp(UnlockVestedParams {
             lock_mode: 1,
@@ -642,8 +644,14 @@ mod tests {
         assert_eq!(claim_a.lp_fee_shares, claim_b.lp_fee_shares);
         assert_eq!(claim_a.gross_0, claim_b.gross_0);
         assert_eq!(claim_a.gross_1, claim_b.gross_1);
-        assert_eq!(unlock_a.new_current_locked_lp, claim_b.new_current_locked_lp);
-        assert_eq!(unlock_a.new_locked_sqrt_k_principal, unlock_b.new_locked_sqrt_k_principal);
+        assert_eq!(
+            unlock_a.new_current_locked_lp,
+            claim_b.new_current_locked_lp
+        );
+        assert_eq!(
+            unlock_a.new_locked_sqrt_k_principal,
+            unlock_b.new_locked_sqrt_k_principal
+        );
 
         // At full maturity (now = 100), beneficiary unlocks the remaining 1_250 LP (K_rem -> 0),
         // even if fees hadn't been claimed yet (leaving residual pure fee shares for FeeKeyNft).

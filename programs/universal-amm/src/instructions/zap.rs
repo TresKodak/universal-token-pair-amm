@@ -313,7 +313,8 @@ fn zap_in_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
 
         let fee_config = pool_fee_config(pool)?;
         let inbound_tax = extract_active_transfer_fee(za.token_mint, clock.epoch)?;
-        let _ = calculate_transfer_fee(ix.amount_in, &inbound_tax).map_err(map_transfer_fee_error)?;
+        let _ =
+            calculate_transfer_fee(ix.amount_in, &inbound_tax).map_err(map_transfer_fee_error)?;
         let zap_res = solve_zap_in(
             ix.amount_in,
             setup.r_side,
@@ -497,7 +498,8 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     ) = {
         let mut pool_data = za.pool_state.try_borrow_mut_data()?;
         let pool = PoolState::from_bytes_mut(&mut pool_data)?;
-        let setup = validate_zap_pool_setup(&za, pool, ix.output_side, false, clock.unix_timestamp)?;
+        let setup =
+            validate_zap_pool_setup(&za, pool, ix.output_side, false, clock.unix_timestamp)?;
 
         let fee_config = pool_fee_config(pool)?;
         let outbound_tax = extract_active_transfer_fee(za.token_mint, clock.epoch)?;

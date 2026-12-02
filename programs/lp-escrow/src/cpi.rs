@@ -63,7 +63,10 @@ pub fn verify_token_program(program: &AccountInfo) -> Result<(), ProgramError> {
 
 /// Reads and validates an initialized SPL Token / Token-2022 Mint account.
 #[inline]
-pub fn read_mint_info(mint: &AccountInfo, expected_program: &Pubkey) -> Result<MintInfo, ProgramError> {
+pub fn read_mint_info(
+    mint: &AccountInfo,
+    expected_program: &Pubkey,
+) -> Result<MintInfo, ProgramError> {
     if !mint.is_owned_by(expected_program) {
         return Err(to_program_error(ProtocolError::InvalidAccountOwner));
     }
@@ -109,7 +112,9 @@ pub fn read_mint_info(mint: &AccountInfo, expected_program: &Pubkey) -> Result<M
 
 /// Reads an SPL Token / Token-2022 Token Account, returning `Ok(None)` if uninitialized (`state == 0`).
 #[inline]
-pub fn read_token_account_state(account: &AccountInfo) -> Result<Option<TokenAccountInfo>, ProgramError> {
+pub fn read_token_account_state(
+    account: &AccountInfo,
+) -> Result<Option<TokenAccountInfo>, ProgramError> {
     let key_owner_ok = account.is_owned_by(&SPL_TOKEN_PROGRAM_ID)
         || account.is_owned_by(&SPL_TOKEN_2022_PROGRAM_ID);
     if !key_owner_ok {

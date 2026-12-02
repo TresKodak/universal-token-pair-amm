@@ -1,9 +1,9 @@
 //! `LockLp` (`0x07`) instruction handler (`SPEC.md` §5.8).
 
 use amm_abi::{
-    instructions::ACCOUNTS_LEN_LOCK_LP, CurveType, LockLpIx, LpEscrowState, LpLockEvent,
-    PoolState, PoolStatus, ProtocolError, U128Le, IX_LOCK_LP, LP_ESCROW_SEED,
-    LP_ESCROW_VAULT_SEED, SPL_TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, UNIVERSAL_AMM_PROGRAM_ID,
+    instructions::ACCOUNTS_LEN_LOCK_LP, CurveType, LockLpIx, LpEscrowState, LpLockEvent, PoolState,
+    PoolStatus, ProtocolError, U128Le, IX_LOCK_LP, LP_ESCROW_SEED, LP_ESCROW_VAULT_SEED,
+    SPL_TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, UNIVERSAL_AMM_PROGRAM_ID,
 };
 use amm_math::effective_reserves;
 use pinocchio::{
@@ -34,10 +34,14 @@ use crate::{
 #[inline]
 pub(crate) fn decode_lock_lp_ix(data: &[u8]) -> Result<LockLpIx, ProgramError> {
     if data.len() != LockLpIx::LEN || data[0] != IX_LOCK_LP {
-        return Err(to_program_error(ProtocolError::InvalidInstructionDiscriminant));
+        return Err(to_program_error(
+            ProtocolError::InvalidInstructionDiscriminant,
+        ));
     }
     if data[2..8] != [0u8; 6] {
-        return Err(to_program_error(ProtocolError::InvalidInstructionDiscriminant));
+        return Err(to_program_error(
+            ProtocolError::InvalidInstructionDiscriminant,
+        ));
     }
     let lock_mode = data[1];
     if lock_mode >= 2 {
@@ -156,11 +160,15 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     // CLMM permanent-lock full-range guard (`TightRangePermanentLockForbidden = 6074`).
     if curve_type == CurveType::BoundedClmm as u8 && ix.lock_mode == 0 {
         if accounts.len() < ACCOUNTS_LEN_LOCK_LP + 1 {
-            return Err(to_program_error(ProtocolError::TightRangePermanentLockForbidden));
+            return Err(to_program_error(
+                ProtocolError::TightRangePermanentLockForbidden,
+            ));
         }
         let clmm_pos = &accounts[13];
         if !clmm_pos.is_owned_by(&UNIVERSAL_AMM_PROGRAM_ID) {
-            return Err(to_program_error(ProtocolError::TightRangePermanentLockForbidden));
+            return Err(to_program_error(
+                ProtocolError::TightRangePermanentLockForbidden,
+            ));
         }
         let pos_data = clmm_pos.try_borrow_data()?;
         validate_clmm_full_range_position(&pos_data, pool_state.key(), lp_mint.key())
@@ -206,8 +214,8 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     if lp_mint_info.decimals != pool_lp_decimals {
         return Err(ProgramError::InvalidAccountData);
     }
-    let user_lp_info = read_token_account_state(user_lp_token)?
-        .ok_or(ProgramError::InvalidAccountData)?;
+    let user_lp_info =
+        read_token_account_state(user_lp_token)?.ok_or(ProgramError::InvalidAccountData)?;
     if !user_lp_token.is_owned_by(lp_token_program.key()) {
         return Err(to_program_error(ProtocolError::InvalidAccountOwner));
     }
@@ -362,7 +370,8 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     // 7. Populate LpEscrowState and drop mutable borrow before Self-CPI.
     {
         let mut escrow_data = lp_escrow.try_borrow_mut_data()?;
-        let escrow = LpEscrowState::init_uninitialized_mut(&mut escrow_data).map_err(map_abi_error)?;
+        let escrow =
+            LpEscrowState::init_uninitialized_mut(&mut escrow_data).map_err(map_abi_error)?;
         escrow.pool_state = *pool_state.key();
         escrow.fee_key_mint = *fee_key_mint.key();
         escrow.escrow_lp_vault = *escrow_lp_vault.key();

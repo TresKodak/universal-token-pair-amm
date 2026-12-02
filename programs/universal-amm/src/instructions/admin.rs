@@ -63,8 +63,7 @@ fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResu
     }
 
     let index_le = ix.index.to_le_bytes();
-    let (expected_pda, bump) =
-        find_program_address(&[AMM_CONFIG_SEED, &index_le], &crate::ID);
+    let (expected_pda, bump) = find_program_address(&[AMM_CONFIG_SEED, &index_le], &crate::ID);
     if amm_config.key() != &expected_pda {
         return Err(ProtocolError::InvalidPdaDerivation.into());
     }
@@ -245,15 +244,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
         (cfg.protocol_fee_recipient, cfg.fund_fee_recipient)
     };
 
-    let (
-        authority_bump,
-        mint_0_decimals,
-        mint_1_decimals,
-        p0,
-        p1,
-        f0,
-        f1,
-    ) = {
+    let (authority_bump, mint_0_decimals, mint_1_decimals, p0, p1, f0, f1) = {
         let mut pool_data = pool_state.try_borrow_mut_data()?;
         let pool = PoolState::from_bytes_mut(&mut pool_data)?;
         if pool.reentrancy_lock != 0 {

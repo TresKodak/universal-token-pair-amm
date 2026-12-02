@@ -512,7 +512,13 @@ pub fn create_spl_mint(
                 BASE_MINT_LEN as u64,
                 &SPL_TOKEN_ID,
             ),
-            ix_initialize_mint2(&SPL_TOKEN_ID, &mint.pubkey(), decimals, mint_authority, None),
+            ix_initialize_mint2(
+                &SPL_TOKEN_ID,
+                &mint.pubkey(),
+                decimals,
+                mint_authority,
+                None,
+            ),
         ],
     );
     mint
@@ -766,7 +772,10 @@ pub fn build_initialize_ix(
         token_0_program,
         token_1_program,
         args,
-        &[AccountMeta::new_readonly(ASSOCIATED_TOKEN_PROGRAM_ID, false)],
+        &[AccountMeta::new_readonly(
+            ASSOCIATED_TOKEN_PROGRAM_ID,
+            false,
+        )],
     )
 }
 
