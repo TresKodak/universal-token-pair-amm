@@ -14,17 +14,20 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_instruction_error::InstructionError;
 use solana_keypair::Keypair;
 use solana_native_token::LAMPORTS_PER_SOL;
+use solana_rent::Rent;
 use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_collect_creator_fee_permissionless_ix, build_collect_protocol_and_fund_fees_ix,
     build_deposit_ix, build_initialize_amm_config_ix, build_initialize_ix, build_swap_base_in_ix,
-    build_update_pool_status_ix, build_withdraw_ix, create_ata_and_fund, create_spl_mint,
-    create_t22_mint_with_transfer_fee, decode_events_from_meta, derive_amm_config_pda, derive_ata,
-    derive_canonical_pool_pda, derive_event_authority_pda, derive_lp_mint_pda,
-    derive_pool_authority_pda, read_extended_pool_state, read_mint_supply, read_pool_state,
-    read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm, SPL_TOKEN_ID,
-    TOKEN_2022_ID,
+    build_update_pool_status_ix, build_withdraw_ix, create_account_ix, create_ata_and_fund,
+    create_spl_mint, create_t22_mint_with_transfer_fee, decode_events_from_meta,
+    derive_amm_config_pda, derive_ata, derive_canonical_pool_pda, derive_event_authority_pda,
+    derive_lp_mint_pda, derive_pool_authority_pda, ix_initialize_account3,
+    ix_initialize_immutable_owner, read_extended_pool_state, read_mint_supply, read_pool_state,
+    read_token_amount, seed_universal_amm_program_data, send_tx, send_tx_expect_err,
+    setup_svm_with_universal_amm, ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN, SPL_MEMO_ID,
+    SPL_TOKEN_ID, TOKEN_2022_ID,
 };
 
 fn assert_custom_err(err: FailedTransactionMetadata, expected: ProtocolError) {
@@ -95,6 +98,26 @@ fn build_zap_out_ix(
     pool: &PoolState,
     args: ZapOutIx,
 ) -> Instruction {
+    build_zap_out_ix_with_extra(
+        user,
+        pool_state,
+        user_output_token,
+        user_lp_token,
+        pool,
+        args,
+        &[],
+    )
+}
+
+fn build_zap_out_ix_with_extra(
+    user: &Address,
+    pool_state: &Address,
+    user_output_token: &Address,
+    user_lp_token: &Address,
+    pool: &PoolState,
+    args: ZapOutIx,
+    extra_accounts: &[AccountMeta],
+) -> Instruction {
     let (pool_authority, _) = derive_pool_authority_pda(pool_state);
     let (event_authority, _) = derive_event_authority_pda();
     let program_id = Address::new_from_array(universal_amm::ID);
@@ -105,24 +128,60 @@ fn build_zap_out_ix(
         (pool.token_1_mint, pool.token_1_program)
     };
 
+    let mut accounts = vec![
+        AccountMeta::new_readonly(*user, true),
+        AccountMeta::new_readonly(pool_authority, false),
+        AccountMeta::new(*pool_state, false),
+        AccountMeta::new(Address::new_from_array(pool.lp_mint), false),
+        AccountMeta::new(*user_output_token, false),
+        AccountMeta::new(*user_lp_token, false),
+        AccountMeta::new(Address::new_from_array(pool.token_0_vault), false),
+        AccountMeta::new(Address::new_from_array(pool.token_1_vault), false),
+        AccountMeta::new_readonly(Address::new_from_array(output_mint), false),
+        AccountMeta::new_readonly(Address::new_from_array(output_program), false),
+        AccountMeta::new_readonly(SPL_TOKEN_ID, false),
+        AccountMeta::new_readonly(event_authority, false),
+        AccountMeta::new_readonly(program_id, false),
+    ];
+    accounts.extend_from_slice(extra_accounts);
+
     Instruction {
         program_id,
-        accounts: vec![
-            AccountMeta::new_readonly(*user, true),
-            AccountMeta::new_readonly(pool_authority, false),
-            AccountMeta::new(*pool_state, false),
-            AccountMeta::new(Address::new_from_array(pool.lp_mint), false),
-            AccountMeta::new(*user_output_token, false),
-            AccountMeta::new(*user_lp_token, false),
-            AccountMeta::new(Address::new_from_array(pool.token_0_vault), false),
-            AccountMeta::new(Address::new_from_array(pool.token_1_vault), false),
-            AccountMeta::new_readonly(Address::new_from_array(output_mint), false),
-            AccountMeta::new_readonly(Address::new_from_array(output_program), false),
-            AccountMeta::new_readonly(SPL_TOKEN_ID, false),
-            AccountMeta::new_readonly(event_authority, false),
-            AccountMeta::new_readonly(program_id, false),
-        ],
+        accounts,
         data: args.encode().to_vec(),
+    }
+}
+
+fn ix_spl_burn_checked(
+    account: &Address,
+    mint: &Address,
+    authority: &Address,
+    amount: u64,
+    decimals: u8,
+) -> Instruction {
+    let mut data = Vec::with_capacity(10);
+    data.push(15); // BurnChecked
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.push(decimals);
+    Instruction {
+        program_id: SPL_TOKEN_ID,
+        accounts: vec![
+            AccountMeta::new(*account, false),
+            AccountMeta::new(*mint, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data,
+    }
+}
+
+fn ix_t22_enable_memo_transfer(account: &Address, owner: &Address) -> Instruction {
+    Instruction {
+        program_id: TOKEN_2022_ID,
+        accounts: vec![
+            AccountMeta::new(*account, false),
+            AccountMeta::new_readonly(*owner, true),
+        ],
+        data: vec![30, 0], // MemoTransferExtension :: Enable
     }
 }
 
@@ -168,6 +227,7 @@ impl ZapPoolFixture {
         svm.airdrop(&payer.pubkey(), 50 * LAMPORTS_PER_SOL).unwrap();
         svm.airdrop(&ops_authority.pubkey(), 10 * LAMPORTS_PER_SOL)
             .unwrap();
+        seed_universal_amm_program_data(&mut svm, Some(&ops_authority.pubkey()));
 
         let (amm_config, _) = derive_amm_config_pda(0);
         let cfg_ix = build_initialize_amm_config_ix(
@@ -1310,4 +1370,362 @@ fn test_zap_hard_rejects_active_transfer_hook_pools_6052() {
             );
         }
     }
+}
+
+fn pool_effective_reserves_for_test(pool: &PoolState) -> (u64, u64) {
+    let r0 = amm_math::effective_reserves(
+        pool.vault_0_amount,
+        pool.protocol_fees_token_0,
+        pool.fund_fees_token_0,
+        pool.creator_fees_token_0,
+    )
+    .unwrap();
+    let r1 = amm_math::effective_reserves(
+        pool.vault_1_amount,
+        pool.protocol_fees_token_1,
+        pool.fund_fees_token_1,
+        pool.creator_fees_token_1,
+    )
+    .unwrap();
+    (r0, r1)
+}
+
+#[test]
+fn zap_in_and_zap_out_succeed_with_preexisting_lp_supply_discrepancy() {
+    // Initialize a valid pool with Token-2022 transfer fee (200 bps, capped at 50_000) +
+    // protocol / fund / creator fees.
+    let mut f = ZapPoolFixture::new(
+        true, false, 200, 50_000, 0, 0, 2_500,   // 0.25% swap fee
+        120_000, // 12% of trade fee -> protocol
+        80_000,  // 8% of trade fee -> fund
+        500,     // 0.05% independent creator fee
+        0, 50_000_000, 50_000_000,
+    );
+
+    let pool_init = read_pool_state(&f.svm, &f.pool_state);
+    let creator_lp = derive_ata(&f.payer.pubkey(), &SPL_TOKEN_ID, &f.lp_mint);
+    let direct_burn = 500_000u64;
+
+    // LP holder executes a direct SPL BurnChecked on part of their LP tokens, creating a legitimate
+    // pre-existing supply discrepancy (`lp_mint.supply + MINIMUM_LIQUIDITY < pool.lp_supply`).
+    send_tx(
+        &mut f.svm,
+        &f.payer,
+        &[],
+        &[ix_spl_burn_checked(
+            &creator_lp,
+            &f.lp_mint,
+            &f.payer.pubkey(),
+            direct_burn,
+            pool_init.lp_decimals,
+        )],
+    );
+
+    let pool_pre_in = read_pool_state(&f.svm, &f.pool_state);
+    let mint_supply_pre_in = read_mint_supply(&f.svm, &f.lp_mint);
+    assert_eq!(pool_pre_in.lp_supply, pool_init.lp_supply);
+    assert!(mint_supply_pre_in + MINIMUM_LIQUIDITY < pool_pre_in.lp_supply);
+    let discrepancy = pool_pre_in.lp_supply - (mint_supply_pre_in + MINIMUM_LIQUIDITY);
+    assert_eq!(discrepancy, direct_burn);
+
+    let (user, u0, _u1, ulp) = f.setup_user(20_000_000, 0);
+    let fee_cfg = FeeConfig::with_protocol_split(
+        pool_pre_in.trade_fee_rate as u64,
+        pool_pre_in.protocol_fee_rate as u64,
+        pool_pre_in.fund_fee_rate as u64,
+        pool_pre_in.creator_fee_rate as u64,
+    )
+    .unwrap();
+    let tax0 = TransferFeeConfig::new(200, 50_000).unwrap();
+
+    // 1. ZapIn with pre-existing discrepancy:
+    let (r0_pre_in, r1_pre_in) = pool_effective_reserves_for_test(&pool_pre_in);
+    let zap_in_amount = 5_000_000u64;
+    let zi = solve_zap_in(
+        zap_in_amount,
+        r0_pre_in,
+        r1_pre_in,
+        pool_pre_in.lp_supply,
+        &fee_cfg,
+        &tax0,
+    )
+    .unwrap();
+
+    // SlippageExceeded (6026) at expected_lp + 1
+    assert_custom_err(
+        send_tx_expect_err(
+            &mut f.svm,
+            &user,
+            &[],
+            &[build_zap_in_ix(
+                &user.pubkey(),
+                &f.pool_state,
+                &u0,
+                &ulp,
+                &pool_pre_in,
+                ZapInIx::new(0, zap_in_amount, zi.lp_minted + 1),
+            )],
+        ),
+        ProtocolError::SlippageExceeded,
+    );
+
+    let pre_v1_in = read_token_amount(&f.svm, &Address::new_from_array(pool_pre_in.token_1_vault));
+    let meta_in = send_tx(
+        &mut f.svm,
+        &user,
+        &[],
+        &[build_zap_in_ix(
+            &user.pubkey(),
+            &f.pool_state,
+            &u0,
+            &ulp,
+            &pool_pre_in,
+            ZapInIx::new(0, zap_in_amount, zi.lp_minted),
+        )],
+    );
+    let ev_in = extract_zap_event(&meta_in);
+
+    let pool_post_in = read_pool_state(&f.svm, &f.pool_state);
+    let mint_supply_post_in = read_mint_supply(&f.svm, &f.lp_mint);
+    assert_eq!(mint_supply_post_in - mint_supply_pre_in, zi.lp_minted);
+    assert_eq!(pool_post_in.lp_supply, zi.new_lp_supply);
+    assert_eq!(
+        pool_post_in.lp_supply - (mint_supply_post_in + MINIMUM_LIQUIDITY),
+        discrepancy,
+        "ZapIn must preserve pre-existing LP supply discrepancy"
+    );
+    assert_eq!(
+        read_token_amount(&f.svm, &Address::new_from_array(pool_post_in.token_1_vault)),
+        pre_v1_in,
+        "Counterparty vault must have 0 delta on ZapIn"
+    );
+    let (r0_post_in, r1_post_in) = pool_effective_reserves_for_test(&pool_post_in);
+    assert_eq!(r0_post_in, zi.new_reserve_in);
+    assert_eq!(r1_post_in, zi.new_reserve_out);
+    assert_eq!(
+        ev_in,
+        ZapEvent {
+            pool_state: f.pool_state.to_bytes(),
+            user: user.pubkey().to_bytes(),
+            gross_token_amount: zap_in_amount,
+            net_token_amount: zi.net_amount_in,
+            virtual_swap_amount: zi.swap_amount,
+            virtual_counterparty_amount: zi.virtual_paired_out,
+            lp_tokens_delta: zi.lp_minted,
+            swap_fee_charged: zi.virtual_swap.trade_fee
+                + zi.virtual_swap.protocol_fee
+                + zi.virtual_swap.fund_fee,
+            protocol_and_fund_fee: zi.virtual_swap.protocol_fee + zi.virtual_swap.fund_fee,
+            creator_fee: zi.virtual_swap.creator_fee,
+            transfer_fee: zi.inbound_transfer_fee,
+            post_reserve_0: r0_post_in,
+            post_reserve_1: r1_post_in,
+            post_lp_supply: zi.new_lp_supply,
+            timestamp: ev_in.timestamp,
+            slot: ev_in.slot,
+            zap_direction: 0,
+            token_side: 0,
+            reserved: [0; 6],
+        }
+    );
+
+    // 2. ZapOut with pre-existing discrepancy (half of user's LP tokens -> side 0):
+    let user_lp = read_token_amount(&f.svm, &ulp);
+    let lp_burn = user_lp / 2;
+    let zo = solve_zap_out(
+        lp_burn,
+        r0_post_in,
+        r1_post_in,
+        pool_post_in.lp_supply,
+        &fee_cfg,
+        &tax0,
+    )
+    .unwrap();
+
+    // SlippageExceeded (6026) at expected_net + 1
+    assert_custom_err(
+        send_tx_expect_err(
+            &mut f.svm,
+            &user,
+            &[],
+            &[build_zap_out_ix(
+                &user.pubkey(),
+                &f.pool_state,
+                &u0,
+                &ulp,
+                &pool_post_in,
+                ZapOutIx::new(0, lp_burn, zo.net_amount_out + 1),
+            )],
+        ),
+        ProtocolError::SlippageExceeded,
+    );
+
+    let pre_u0 = read_token_amount(&f.svm, &u0);
+    let pre_v1_out =
+        read_token_amount(&f.svm, &Address::new_from_array(pool_post_in.token_1_vault));
+    let meta_out = send_tx(
+        &mut f.svm,
+        &user,
+        &[],
+        &[build_zap_out_ix(
+            &user.pubkey(),
+            &f.pool_state,
+            &u0,
+            &ulp,
+            &pool_post_in,
+            ZapOutIx::new(0, lp_burn, zo.net_amount_out),
+        )],
+    );
+    let ev_out = extract_zap_event(&meta_out);
+
+    let pool_post_out = read_pool_state(&f.svm, &f.pool_state);
+    let mint_supply_post_out = read_mint_supply(&f.svm, &f.lp_mint);
+    assert_eq!(mint_supply_post_in - mint_supply_post_out, lp_burn);
+    assert_eq!(pool_post_out.lp_supply, zo.new_lp_supply);
+    assert_eq!(
+        pool_post_out.lp_supply - (mint_supply_post_out + MINIMUM_LIQUIDITY),
+        discrepancy,
+        "ZapOut must preserve pre-existing LP supply discrepancy"
+    );
+    assert_eq!(read_token_amount(&f.svm, &u0) - pre_u0, zo.net_amount_out);
+    assert_eq!(
+        read_token_amount(
+            &f.svm,
+            &Address::new_from_array(pool_post_out.token_1_vault)
+        ),
+        pre_v1_out,
+        "Paired vault must have 0 delta on ZapOut"
+    );
+    let (r0_post_out, r1_post_out) = pool_effective_reserves_for_test(&pool_post_out);
+    assert_eq!(r0_post_out, zo.new_reserve_desired);
+    assert_eq!(r1_post_out, zo.new_reserve_paired);
+    assert_eq!(
+        ev_out,
+        ZapEvent {
+            pool_state: f.pool_state.to_bytes(),
+            user: user.pubkey().to_bytes(),
+            gross_token_amount: zo.gross_amount_out,
+            net_token_amount: zo.net_amount_out,
+            virtual_swap_amount: zo.withdrawn_paired,
+            virtual_counterparty_amount: zo.swapped_desired,
+            lp_tokens_delta: lp_burn,
+            swap_fee_charged: zo.trade_fee_paired + zo.protocol_fee_paired + zo.fund_fee_paired,
+            protocol_and_fund_fee: zo.protocol_fee_paired + zo.fund_fee_paired,
+            creator_fee: zo.creator_fee_paired,
+            transfer_fee: zo.outbound_transfer_fee,
+            post_reserve_0: r0_post_out,
+            post_reserve_1: r1_post_out,
+            post_lp_supply: zo.new_lp_supply,
+            timestamp: ev_out.timestamp,
+            slot: ev_out.slot,
+            zap_direction: 1,
+            token_side: 0,
+            reserved: [0; 6],
+        }
+    );
+
+    // 3. ZapOut into a MemoTransfer + TransferFeeConfig destination with trailing [READ] SPL_MEMO_ID:
+    let memo_dst = Keypair::new();
+    let memo_dst_len = ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN + 5;
+    let memo_dst_rent = f.svm.get_sysvar::<Rent>().minimum_balance(memo_dst_len);
+    send_tx(
+        &mut f.svm,
+        &user,
+        &[&memo_dst],
+        &[
+            create_account_ix(
+                &user.pubkey(),
+                &memo_dst.pubkey(),
+                memo_dst_rent,
+                memo_dst_len as u64,
+                &TOKEN_2022_ID,
+            ),
+            ix_initialize_immutable_owner(&TOKEN_2022_ID, &memo_dst.pubkey()),
+            ix_initialize_account3(
+                &TOKEN_2022_ID,
+                &memo_dst.pubkey(),
+                &f.mint_0,
+                &user.pubkey(),
+            ),
+            ix_t22_enable_memo_transfer(&memo_dst.pubkey(), &user.pubkey()),
+        ],
+    );
+
+    let lp_burn_memo = read_token_amount(&f.svm, &ulp);
+    let zo_memo = solve_zap_out(
+        lp_burn_memo,
+        r0_post_out,
+        r1_post_out,
+        pool_post_out.lp_supply,
+        &fee_cfg,
+        &tax0,
+    )
+    .unwrap();
+
+    // Without trailing SPL_MEMO_ID, Token-2022 TransferChecked fails with Custom(36) (NoMemo).
+    let err_no_memo = send_tx_expect_err(
+        &mut f.svm,
+        &user,
+        &[],
+        &[build_zap_out_ix(
+            &user.pubkey(),
+            &f.pool_state,
+            &memo_dst.pubkey(),
+            &ulp,
+            &pool_post_out,
+            ZapOutIx::new(0, lp_burn_memo, zo_memo.net_amount_out),
+        )],
+    );
+    assert!(
+        matches!(
+            err_no_memo.err,
+            TransactionError::InstructionError(_, InstructionError::Custom(36))
+        ),
+        "expected Custom(36) NoMemo without SPL_MEMO_ID, got {:?}",
+        err_no_memo.err
+    );
+
+    // With trailing [READ] SPL_MEMO_ID, ZapOut emits memo CPI and succeeds cleanly!
+    let pre_v1_memo = read_token_amount(
+        &f.svm,
+        &Address::new_from_array(pool_post_out.token_1_vault),
+    );
+    let meta_memo = send_tx(
+        &mut f.svm,
+        &user,
+        &[],
+        &[build_zap_out_ix_with_extra(
+            &user.pubkey(),
+            &f.pool_state,
+            &memo_dst.pubkey(),
+            &ulp,
+            &pool_post_out,
+            ZapOutIx::new(0, lp_burn_memo, zo_memo.net_amount_out),
+            &[AccountMeta::new_readonly(SPL_MEMO_ID, false)],
+        )],
+    );
+    let ev_memo = extract_zap_event(&meta_memo);
+
+    let pool_final = read_pool_state(&f.svm, &f.pool_state);
+    let mint_supply_final = read_mint_supply(&f.svm, &f.lp_mint);
+    assert_eq!(mint_supply_post_out - mint_supply_final, lp_burn_memo);
+    assert_eq!(pool_final.lp_supply, zo_memo.new_lp_supply);
+    assert_eq!(
+        pool_final.lp_supply - (mint_supply_final + MINIMUM_LIQUIDITY),
+        discrepancy
+    );
+    assert_eq!(
+        read_token_amount(&f.svm, &memo_dst.pubkey()),
+        zo_memo.net_amount_out
+    );
+    assert_eq!(
+        read_token_amount(&f.svm, &Address::new_from_array(pool_final.token_1_vault)),
+        pre_v1_memo
+    );
+    let (r0_final, r1_final) = pool_effective_reserves_for_test(&pool_final);
+    assert_eq!(r0_final, zo_memo.new_reserve_desired);
+    assert_eq!(r1_final, zo_memo.new_reserve_paired);
+    assert_eq!(ev_memo.net_token_amount, zo_memo.net_amount_out);
+    assert_eq!(ev_memo.transfer_fee, zo_memo.outbound_transfer_fee);
+    assert_eq!(ev_memo.post_lp_supply, zo_memo.new_lp_supply);
 }

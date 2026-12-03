@@ -15,7 +15,10 @@ use pinocchio::{
 };
 
 use crate::{
-    cpi::{token_burn_checked, token_mint_to_checked, token_transfer_checked},
+    cpi::{
+        find_memo_program, maybe_emit_transfer_memo, token_burn_checked, token_mint_to_checked,
+        token_transfer_checked,
+    },
     error::{map_transfer_fee_error, AmmResult},
     events::{emit_cpi_wire, verify_event_accounts},
     firewall::extract_active_transfer_fee,
@@ -50,6 +53,7 @@ struct ZapAccounts<'a> {
     token_program: &'a AccountInfo,
     lp_token_program: &'a AccountInfo,
     event_authority: &'a AccountInfo,
+    memo_program_opt: Option<&'a AccountInfo>,
 }
 
 fn parse_zap_accounts<'a>(accounts: &'a [AccountInfo]) -> AmmResult<ZapAccounts<'a>> {
@@ -66,6 +70,7 @@ fn parse_zap_accounts<'a>(accounts: &'a [AccountInfo]) -> AmmResult<ZapAccounts<
     let lp_token_program = &accounts[10];
     let event_authority = &accounts[11];
     let universal_amm_program = &accounts[12];
+    let memo_program_opt = find_memo_program(&accounts[ACCOUNTS_LEN_ZAP..]);
 
     if !user.is_signer() {
         return Err(ProtocolError::UnauthorizedAuthority.into());
@@ -91,6 +96,7 @@ fn parse_zap_accounts<'a>(accounts: &'a [AccountInfo]) -> AmmResult<ZapAccounts<
         token_program,
         lp_token_program,
         event_authority,
+        memo_program_opt,
     })
 }
 
@@ -202,13 +208,41 @@ fn read_mint_supply(mint: &AccountInfo) -> AmmResult<u64> {
     Ok(read_u64_le(&data[36..44]))
 }
 
+/// Reads `lp_mint.supply` and verifies `mint_supply + MINIMUM_LIQUIDITY <= tracked_pool_lp_supply`,
+/// allowing legitimate pre-existing supply reductions (e.g. direct holder burns).
 #[inline]
-fn reconcile_lp_supply(lp_mint: &AccountInfo, expected_pool_lp_supply: u64) -> AmmResult {
+fn read_and_verify_lp_supply_bound(
+    lp_mint: &AccountInfo,
+    tracked_pool_lp_supply: u64,
+) -> AmmResult<u64> {
     let mint_supply = read_mint_supply(lp_mint)?;
-    let total_tracked = mint_supply
+    let min_tracked = mint_supply
         .checked_add(MINIMUM_LIQUIDITY)
-        .ok_or(ProtocolError::MathOverflow)?;
-    if total_tracked != expected_pool_lp_supply {
+        .ok_or(ProtocolError::InvariantViolation)?;
+    if min_tracked > tracked_pool_lp_supply {
+        return Err(ProtocolError::InvariantViolation.into());
+    }
+    Ok(mint_supply)
+}
+
+/// Verifies exact per-instruction LP mint supply delta (`is_mint` = true for `ZapIn`, false for
+/// `ZapOut`) and that `post_mint_supply + MINIMUM_LIQUIDITY <= post_pool_lp_supply`.
+#[inline]
+fn verify_post_lp_supply_delta(
+    lp_mint: &AccountInfo,
+    pre_mint_supply: u64,
+    expected_delta: u64,
+    post_pool_lp_supply: u64,
+    is_mint: bool,
+) -> AmmResult {
+    let post_mint_supply = read_and_verify_lp_supply_bound(lp_mint, post_pool_lp_supply)?;
+    let actual_delta = if is_mint {
+        post_mint_supply.checked_sub(pre_mint_supply)
+    } else {
+        pre_mint_supply.checked_sub(post_mint_supply)
+    }
+    .ok_or(ProtocolError::InvariantViolation)?;
+    if actual_delta != expected_delta {
         return Err(ProtocolError::InvariantViolation.into());
     }
     Ok(())
@@ -380,6 +414,8 @@ fn zap_in_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     ];
     let auth_signer = Signer::from(&auth_seeds);
 
+    let pre_mint_supply = read_and_verify_lp_supply_bound(za.lp_mint, pre_lp_supply)?;
+
     token_mint_to_checked(
         za.lp_token_program,
         za.lp_mint,
@@ -390,7 +426,13 @@ fn zap_in_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         &[auth_signer],
     )?;
 
-    reconcile_lp_supply(za.lp_mint, zap_res.new_lp_supply)?;
+    verify_post_lp_supply_delta(
+        za.lp_mint,
+        pre_mint_supply,
+        zap_res.lp_minted,
+        zap_res.new_lp_supply,
+        true,
+    )?;
 
     let (post_reserve_0, post_reserve_1) = {
         let mut pool_data = za.pool_state.try_borrow_mut_data()?;
@@ -491,6 +533,7 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         authority_bump,
         dec_desired,
         lp_decimals,
+        pre_lp_supply,
         vault_desired,
         vault_paired,
         pre_vault_paired,
@@ -517,6 +560,7 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
             return Err(ProtocolError::SlippageExceeded.into());
         }
 
+        let pre_lp_supply = pool.lp_supply;
         let authority_bump = pool.authority_bump;
         pool.reentrancy_lock = 1;
 
@@ -524,6 +568,7 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
             authority_bump,
             setup.dec_side,
             setup.lp_decimals,
+            pre_lp_supply,
             setup.vault_side,
             setup.vault_other,
             setup.pre_vault_other,
@@ -532,6 +577,7 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     };
 
     let pre_user_out = read_token_amount(za.user_token)?;
+    let pre_mint_supply = read_and_verify_lp_supply_bound(za.lp_mint, pre_lp_supply)?;
 
     token_burn_checked(
         za.lp_token_program,
@@ -543,6 +589,14 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         &[],
     )?;
 
+    verify_post_lp_supply_delta(
+        za.lp_mint,
+        pre_mint_supply,
+        ix.lp_token_amount,
+        zap_res.new_lp_supply,
+        false,
+    )?;
+
     let auth_bump_seed = [authority_bump];
     let auth_seeds = [
         Seed::from(POOL_AUTHORITY_SEED),
@@ -550,6 +604,8 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         Seed::from(&auth_bump_seed),
     ];
     let auth_signer = Signer::from(&auth_seeds);
+
+    maybe_emit_transfer_memo(za.token_program, za.user_token, za.memo_program_opt)?;
 
     // Single outbound TransferChecked from vault_desired; vault_paired is untouched.
     token_transfer_checked(
@@ -577,8 +633,6 @@ fn zap_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     if read_token_amount(vault_paired)? != pre_vault_paired {
         return Err(ProtocolError::InvariantViolation.into());
     }
-
-    reconcile_lp_supply(za.lp_mint, zap_res.new_lp_supply)?;
 
     let paired_side = 1 - ix.output_side;
     let (post_reserve_0, post_reserve_1) = {
