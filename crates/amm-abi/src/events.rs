@@ -918,8 +918,8 @@ pub struct PoolStatusUpdatedEvent {
     pub slot: u64,               // 104..112 (wire 120..128)
     pub old_status: u8,          // 112..113 (wire 128..129)
     pub new_status: u8,          // 113..114 (wire 129..130)
-    pub authority_class: u8,     // 114..115 (wire 130..131) - 0 = OpsOrEmergency, 1 = UpgradeAuthority
-    pub reserved: [u8; 5],       // 115..120 (wire 131..136)
+    pub authority_class: u8, // 114..115 (wire 130..131) - 0 = OpsOrEmergency, 1 = UpgradeAuthority
+    pub reserved: [u8; 5],   // 115..120 (wire 131..136)
 }
 
 const _: () = assert!(
@@ -1002,8 +1002,8 @@ pub struct AmmConfigInitializedEvent {
     pub curve_support_mask: u32,                // 236..240 (wire 252..256)
     pub index: u16,                             // 240..242 (wire 256..258)
     pub disable_create_pool: u8,                // 242..243 (wire 258..259)
-    pub authority_class: u8,                    // 243..244 (wire 259..260) - 0 = RootOpsAuthority, 1 = UpgradeAuthority
-    pub reserved: [u8; 4],                      // 244..248 (wire 260..264)
+    pub authority_class: u8, // 243..244 (wire 259..260) - 0 = RootOpsAuthority, 1 = UpgradeAuthority
+    pub reserved: [u8; 4],   // 244..248 (wire 260..264)
 }
 
 const _: () = assert!(

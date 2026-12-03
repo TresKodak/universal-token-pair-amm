@@ -44,10 +44,7 @@ pub const UNIVERSAL_AMM_PROGRAM_DATA_PDA: Pubkey = [
 /// Authenticates that `signer` is the active BPF Loader Upgradeable upgrade authority
 /// recorded in `universal-amm`'s `ProgramData` account.
 #[inline(never)]
-pub fn verify_bpf_upgrade_authority(
-    program_data: &AccountInfo,
-    signer: &AccountInfo,
-) -> AmmResult {
+pub fn verify_bpf_upgrade_authority(program_data: &AccountInfo, signer: &AccountInfo) -> AmmResult {
     if !signer.is_signer() {
         return Err(ProtocolError::UnauthorizedAuthority.into());
     }
@@ -197,31 +194,31 @@ fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResu
         return Err(ProtocolError::InvalidAccountOwner.into());
     }
 
-    let (authority_class, stored_ops_authority) =
-        if governance_proof.key() == &UNIVERSAL_AMM_PROGRAM_DATA_PDA {
-            verify_bpf_upgrade_authority(governance_proof, authority)?;
-            (1u8, *ops_authority_account.key())
-        } else if ix.index > 0 {
-            let root_index_le = 0u16.to_le_bytes();
-            let (root_pda, _) =
-                find_program_address(&[AMM_CONFIG_SEED, &root_index_le], &crate::ID);
-            if governance_proof.key() != &root_pda {
-                return Err(ProtocolError::InvalidPdaDerivation.into());
-            }
-            if !governance_proof.is_owned_by(&crate::ID) {
-                return Err(ProtocolError::InvalidAccountOwner.into());
-            }
-            let root_data = governance_proof.try_borrow_data()?;
-            let root = AmmConfig::from_bytes(&root_data)?;
-            if authority.key() != &root.ops_authority
-                || ops_authority_account.key() != &root.ops_authority
-            {
-                return Err(ProtocolError::UnauthorizedAuthority.into());
-            }
-            (0u8, root.ops_authority)
-        } else {
+    let (authority_class, stored_ops_authority) = if governance_proof.key()
+        == &UNIVERSAL_AMM_PROGRAM_DATA_PDA
+    {
+        verify_bpf_upgrade_authority(governance_proof, authority)?;
+        (1u8, *ops_authority_account.key())
+    } else if ix.index > 0 {
+        let root_index_le = 0u16.to_le_bytes();
+        let (root_pda, _) = find_program_address(&[AMM_CONFIG_SEED, &root_index_le], &crate::ID);
+        if governance_proof.key() != &root_pda {
             return Err(ProtocolError::InvalidPdaDerivation.into());
-        };
+        }
+        if !governance_proof.is_owned_by(&crate::ID) {
+            return Err(ProtocolError::InvalidAccountOwner.into());
+        }
+        let root_data = governance_proof.try_borrow_data()?;
+        let root = AmmConfig::from_bytes(&root_data)?;
+        if authority.key() != &root.ops_authority
+            || ops_authority_account.key() != &root.ops_authority
+        {
+            return Err(ProtocolError::UnauthorizedAuthority.into());
+        }
+        (0u8, root.ops_authority)
+    } else {
+        return Err(ProtocolError::InvalidPdaDerivation.into());
+    };
 
     let index_le = ix.index.to_le_bytes();
     let (expected_pda, bump) = find_program_address(&[AMM_CONFIG_SEED, &index_le], &crate::ID);

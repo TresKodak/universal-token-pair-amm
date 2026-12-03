@@ -22,10 +22,10 @@ use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_cleanup_unactivated_pool_ix, build_collect_creator_fee_permissionless_ix,
     build_collect_protocol_and_fund_fees_ix, build_deposit_ix, build_initialize_amm_config_ix,
-    build_initialize_amm_config_ix_with_proof, build_initialize_ix,
-    build_initialize_ix_with_extra, build_swap_base_in_ix, build_swap_base_out_ix,
-    build_update_pool_status_ix, build_update_pool_status_ix_with_program_data, build_withdraw_ix,
-    create_account_ix, create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee,
+    build_initialize_amm_config_ix_with_proof, build_initialize_ix, build_initialize_ix_with_extra,
+    build_swap_base_in_ix, build_swap_base_out_ix, build_update_pool_status_ix,
+    build_update_pool_status_ix_with_program_data, build_withdraw_ix, create_account_ix,
+    create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee,
     decode_events_from_meta, derive_amm_config_pda, derive_ata, derive_canonical_pool_pda,
     derive_event_authority_pda, derive_lp_mint_pda, derive_pool_authority_pda,
     derive_universal_amm_program_data_pda, derive_vault_pda, ix_initialize_mint2,
@@ -1994,7 +1994,10 @@ fn initialize_amm_config_governance_binding_and_self_cpi_events() {
         args2,
     );
     let meta2 = send_tx(&mut svm, &upgrade_authority, &[], &[ok_tier2_ix]);
-    assert_eq!(read_amm_config(&svm, &cfg2).ops_authority, ops2.pubkey().to_bytes());
+    assert_eq!(
+        read_amm_config(&svm, &cfg2).ops_authority,
+        ops2.pubkey().to_bytes()
+    );
     assert!(matches!(
         decode_events_from_meta(&meta2)[0],
         AmmEvent::AmmConfigInitialized(ev) if ev.index == 2 && ev.authority_class == 1
@@ -2200,12 +2203,7 @@ fn update_pool_status_dual_authority_classes_events_and_sovereign_override() {
         &f.pool_state,
         STATUS_EMERGENCY_WITHDRAW_ONLY,
     );
-    let flip_meta = send_tx(
-        &mut f.svm,
-        &f.emergency_pause_authority,
-        &[],
-        &[flip_emerg],
-    );
+    let flip_meta = send_tx(&mut f.svm, &f.emergency_pause_authority, &[], &[flip_emerg]);
     match decode_events_from_meta(&flip_meta)[0] {
         AmmEvent::PoolStatusUpdated(ev) => {
             assert_eq!(ev.old_status, STATUS_DISABLE_WITHDRAW);
