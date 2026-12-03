@@ -1,8 +1,8 @@
 use amm_abi::{
     support_mint_badge, token_2022_extension, token_program_flags, verified_hook_registry,
-    DepositIx, InitializeAmmConfigIx, InitializeIx, ProtocolError, SupportMintBadge, SwapBaseInIx,
-    SwapBaseOutIx, VerifiedHookRegistryEntry, WithdrawIx, SPL_MEMO_PROGRAM_ID, SUPPORT_MINT_SEED,
-    VERIFIED_HOOK_SEED,
+    AmmEvent, DepositIx, InitializeAmmConfigIx, InitializeIx, ProtocolError, SupportMintBadge,
+    SwapBaseInIx, SwapBaseOutIx, VerifiedHookRegistryEntry, WithdrawIx, SPL_MEMO_PROGRAM_ID,
+    SUPPORT_MINT_SEED, VERIFIED_HOOK_SEED,
 };
 use amm_math::{
     calculate_inverse_transfer_fee, swap_base_input_with_transfer_fees,
@@ -21,14 +21,15 @@ use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_deposit_ix, build_initialize_amm_config_ix, build_initialize_ix_with_extra,
-    build_swap_base_in_ix, build_swap_base_out_ix, build_withdraw_ix, create_account_ix,
-    create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee, derive_amm_config_pda,
-    derive_ata, derive_canonical_pool_pda, derive_lp_mint_pda, derive_vault_pda,
-    ix_initialize_account3, ix_initialize_immutable_owner, ix_initialize_mint2,
-    ix_initialize_transfer_fee_config, ix_mint_to_checked, ix_transfer_checked, read_pool_state,
-    read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm,
+    build_swap_base_in_ix, build_swap_base_in_ix_with_extra, build_swap_base_out_ix,
+    build_swap_base_out_ix_with_extra, build_withdraw_ix, create_account_ix, create_ata_and_fund,
+    create_spl_mint, create_t22_mint_with_transfer_fee, decode_events_from_meta,
+    derive_amm_config_pda, derive_ata, derive_canonical_pool_pda, derive_lp_mint_pda,
+    derive_vault_pda, ix_initialize_account3, ix_initialize_immutable_owner, ix_initialize_mint2,
+    ix_initialize_transfer_fee_config, ix_mint_to_checked, read_pool_state, read_token_amount,
+    seed_universal_amm_program_data, send_tx, send_tx_expect_err, setup_svm_with_universal_amm,
     ACCOUNT_IMMUTABLE_OWNER_LEN, ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN,
-    ASSOCIATED_TOKEN_PROGRAM_ID, BASE_MINT_LEN, SPL_TOKEN_ID, TOKEN_2022_ID,
+    ASSOCIATED_TOKEN_PROGRAM_ID, BASE_MINT_LEN, SPL_MEMO_ID, SPL_TOKEN_ID, TOKEN_2022_ID,
 };
 
 fn assert_custom_err(err: FailedTransactionMetadata, expected: ProtocolError) {
@@ -74,6 +75,7 @@ fn setup_env() -> (LiteSVM, Keypair, Address) {
     let protocol_owner = Keypair::new();
     let fund_owner = Keypair::new();
     svm.airdrop(&payer.pubkey(), 50 * LAMPORTS_PER_SOL).unwrap();
+    seed_universal_amm_program_data(&mut svm, Some(&payer.pubkey()));
 
     let (amm_config, _) = derive_amm_config_pda(0);
     let cfg_ix = build_initialize_amm_config_ix(
@@ -1266,9 +1268,66 @@ fn interest_bearing_scaled_ui_raw_principal_conservation_and_6048_conflict() {
 
 // ── 4. MemoTransfer Destination ATA ──────────────────────────────────────────
 
+fn create_memo_transfer_account(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    mint: &Address,
+    with_transfer_fee: bool,
+) -> Keypair {
+    let dst = Keypair::new();
+    let base_len = if with_transfer_fee {
+        ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN
+    } else {
+        ACCOUNT_IMMUTABLE_OWNER_LEN
+    };
+    let len = base_len + 5; // + 4B TLV header + 1B MemoTransfer
+    let rent = svm.get_sysvar::<Rent>().minimum_balance(len);
+    send_tx(
+        svm,
+        payer,
+        &[&dst],
+        &[
+            create_account_ix(
+                &payer.pubkey(),
+                &dst.pubkey(),
+                rent,
+                len as u64,
+                &TOKEN_2022_ID,
+            ),
+            ix_initialize_immutable_owner(&TOKEN_2022_ID, &dst.pubkey()),
+            ix_initialize_account3(&TOKEN_2022_ID, &dst.pubkey(), mint, &payer.pubkey()),
+            ix_t22_enable_memo_transfer(&dst.pubkey(), &payer.pubkey()),
+        ],
+    );
+    dst
+}
+
+fn effective_reserves_for_swap(ps: &amm_abi::PoolState, zero_for_one: bool) -> (u64, u64) {
+    let eff0 = ps.vault_0_amount
+        - ps.protocol_fees_token_0
+        - ps.fund_fees_token_0
+        - ps.creator_fees_token_0;
+    let eff1 = ps.vault_1_amount
+        - ps.protocol_fees_token_1
+        - ps.fund_fees_token_1
+        - ps.creator_fees_token_1;
+    if zero_for_one {
+        (eff0, eff1)
+    } else {
+        (eff1, eff0)
+    }
+}
+
 #[test]
 fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
     let (mut svm, payer, amm_config) = setup_env();
+    let memo_readonly_meta = AccountMeta::new_readonly(SPL_MEMO_ID, false);
+    assert!(
+        !memo_readonly_meta.is_writable,
+        "SPL_MEMO_ID must be passed strictly read-only"
+    );
+
+    // 4A. Bare Token-2022 mint + MemoTransfer destination `memo_dst`
     let bare_t22 = create_custom_t22_mint(
         &mut svm,
         &payer,
@@ -1294,39 +1353,14 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
         &[],
     );
     let pool = read_pool_state(&svm, &pool_state);
+    let spl_src = if t22_is_0 { &u1 } else { &u0 };
+    let memo_dst = create_memo_transfer_account(&mut svm, &payer, &bare_t22.pubkey(), false);
 
-    // Create a MemoTransfer-enabled destination Token-2022 account.
-    let memo_dst = Keypair::new();
-    let len = ACCOUNT_IMMUTABLE_OWNER_LEN + 5; // 170 + 4 + 1 (MemoTransfer)
-    let rent = svm.get_sysvar::<Rent>().minimum_balance(len);
-    send_tx(
-        &mut svm,
-        &payer,
-        &[&memo_dst],
-        &[
-            create_account_ix(
-                &payer.pubkey(),
-                &memo_dst.pubkey(),
-                rent,
-                len as u64,
-                &TOKEN_2022_ID,
-            ),
-            ix_initialize_immutable_owner(&TOKEN_2022_ID, &memo_dst.pubkey()),
-            ix_initialize_account3(
-                &TOKEN_2022_ID,
-                &memo_dst.pubkey(),
-                &bare_t22.pubkey(),
-                &payer.pubkey(),
-            ),
-            ix_t22_enable_memo_transfer(&memo_dst.pubkey(), &payer.pubkey()),
-        ],
-    );
-
-    // Direct SwapBaseIn outputting into memo_dst WITHOUT spl_memo fails with TokenError::NoMemo (Custom(36)).
+    // Direct SwapBaseIn outputting into memo_dst WITHOUT trailing SPL_MEMO_ID fails Custom(36) (`NoMemo`).
     let swap_direct_ix = build_swap_base_in_ix(
         &payer.pubkey(),
         &pool_state,
-        if t22_is_0 { &u1 } else { &u0 },
+        spl_src,
         &memo_dst.pubkey(),
         !t22_is_0,
         &pool,
@@ -1337,9 +1371,8 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
         send_tx_expect_err(&mut svm, &payer, &[], std::slice::from_ref(&swap_direct_ix));
     assert_raw_custom_err(err_no_memo, 36);
 
-    // Note on Agave runtime semantics (`sol_get_processed_sibling_instruction`):
-    // CPI TransferChecked at stack_height=2 cannot see a top-level spl_memo at stack_height=1,
-    // so direct CPI output into a MemoTransfer account reverts Custom(36).
+    // Agave sibling stack-height semantics: top-level spl_memo (height 1) is NOT visible to
+    // inner CPI TransferChecked (height 2), so SwapBaseIn without trailing SPL_MEMO_ID still reverts Custom(36).
     let err_cpi_stack = send_tx_expect_err(
         &mut svm,
         &payer,
@@ -1348,45 +1381,219 @@ fn memo_transfer_destination_ata_requires_preceding_spl_memo() {
     );
     assert_raw_custom_err(err_cpi_stack, 36);
 
-    // Atomic SDK pattern: SwapBaseIn -> intermediate ATA (no MemoTransfer) + top-level spl_memo + TransferChecked -> memo_dst.
-    let swap_via_ata = build_swap_base_in_ix(
+    // Direct SwapBaseIn WITH trailing [READ] SPL_MEMO_ID emits in-program spl_memo CPI and succeeds in 1 outbound transfer.
+    let fee_cfg = FeeConfig::with_protocol_split(2_500, 120_000, 80_000, 500).unwrap();
+    let (r_in_bare, r_out_bare) = effective_reserves_for_swap(&pool, !t22_is_0);
+    let bare_quote_in = swap_base_input_with_transfer_fees(
+        500_000,
+        r_in_bare,
+        r_out_bare,
+        &fee_cfg,
+        &TransferFeeConfig::NONE,
+        &TransferFeeConfig::NONE,
+    )
+    .unwrap();
+    let swap_in_memo_ix = build_swap_base_in_ix_with_extra(
         &payer.pubkey(),
         &pool_state,
-        if t22_is_0 { &u1 } else { &u0 },
-        if t22_is_0 { &u0 } else { &u1 },
+        spl_src,
+        &memo_dst.pubkey(),
         !t22_is_0,
         &pool,
         None,
-        SwapBaseInIx::new(500_000, 1, 0, 0, 0),
+        SwapBaseInIx::new(500_000, bare_quote_in.net_user_amount_out, 0, 0, 0),
+        std::slice::from_ref(&memo_readonly_meta),
     );
-    let xfer_to_memo = ix_transfer_checked(
-        &TOKEN_2022_ID,
-        if t22_is_0 { &u0 } else { &u1 },
-        &bare_t22.pubkey(),
-        &memo_dst.pubkey(),
-        &payer.pubkey(),
-        100_000,
-        6,
+    assert!(
+        swap_in_memo_ix
+            .accounts
+            .last()
+            .is_some_and(|m| m.pubkey == SPL_MEMO_ID && !m.is_writable),
+        "trailing SPL_MEMO_ID must remain read-only"
     );
-    let err_top_no_memo = send_tx_expect_err(
-        &mut svm,
-        &payer,
-        &[],
-        &[swap_via_ata.clone(), xfer_to_memo.clone()],
-    );
-    assert_raw_custom_err(err_top_no_memo, 36);
+    let pre_bare = read_token_amount(&svm, &memo_dst.pubkey());
+    let bare_in_meta = send_tx(&mut svm, &payer, &[], &[swap_in_memo_ix]);
+    let post_bare = read_token_amount(&svm, &memo_dst.pubkey());
+    assert_eq!(post_bare - pre_bare, bare_quote_in.net_user_amount_out);
+    let bare_in_ev = decode_events_from_meta(&bare_in_meta)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AmmEvent::Swap(s) => Some(s),
+            _ => None,
+        })
+        .expect("SwapEvent must be emitted");
+    assert_eq!(bare_in_ev.net_amount_out, bare_quote_in.net_user_amount_out);
+    assert_eq!(bare_in_ev.outbound_transfer_fee, 0);
 
-    send_tx(
+    // Direct SwapBaseOut WITH trailing [READ] SPL_MEMO_ID also succeeds in 1 outbound transfer directly into memo_dst.
+    let pool_after_in = read_pool_state(&svm, &pool_state);
+    let target_bare_out = 250_000u64;
+    let swap_out_memo_ix = build_swap_base_out_ix_with_extra(
+        &payer.pubkey(),
+        &pool_state,
+        spl_src,
+        &memo_dst.pubkey(),
+        !t22_is_0,
+        &pool_after_in,
+        None,
+        SwapBaseOutIx::new(1_000_000, target_bare_out, 0, 0, 0),
+        std::slice::from_ref(&memo_readonly_meta),
+    );
+    assert!(
+        swap_out_memo_ix
+            .accounts
+            .last()
+            .is_some_and(|m| m.pubkey == SPL_MEMO_ID && !m.is_writable),
+        "trailing SPL_MEMO_ID must remain read-only"
+    );
+    let pre_bare_out = read_token_amount(&svm, &memo_dst.pubkey());
+    let bare_out_meta = send_tx(&mut svm, &payer, &[], &[swap_out_memo_ix]);
+    let post_bare_out = read_token_amount(&svm, &memo_dst.pubkey());
+    assert_eq!(post_bare_out - pre_bare_out, target_bare_out);
+    let bare_out_ev = decode_events_from_meta(&bare_out_meta)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AmmEvent::Swap(s) => Some(s),
+            _ => None,
+        })
+        .expect("SwapEvent must be emitted");
+    assert_eq!(bare_out_ev.net_amount_out, target_bare_out);
+
+    // 4B. Combined TransferFeeConfig (200 bps, maximum_fee = 50_000) + MemoTransfer destination `memo_dst`
+    // Single outbound transfer tax (NO intermediate ATA / second tax), matching amm_math parity.
+    let fee_memo_mint =
+        create_t22_mint_with_transfer_fee(&mut svm, &payer, &payer.pubkey(), 6, 200, 50_000);
+    let ((fm0, fm1), (fp0, fp1), fee_t22_is_0) =
+        pair_with_spl(&mut svm, &payer, fee_memo_mint.pubkey());
+    let (fee_pool, fu0, fu1, _, _) = launch_funded_pool(
         &mut svm,
         &payer,
+        &amm_config,
+        &fm0,
+        &fm1,
+        &fp0,
+        &fp1,
+        100_000_000,
+        100_000_000,
         &[],
-        &[
-            swap_via_ata,
-            ix_spl_memo(&payer.pubkey(), b"pair:v1"),
-            xfer_to_memo,
-        ],
     );
-    assert_eq!(read_token_amount(&svm, &memo_dst.pubkey()), 100_000);
+    let fee_ps = read_pool_state(&svm, &fee_pool);
+    let fee_spl_src = if fee_t22_is_0 { &fu1 } else { &fu0 };
+    let fee_memo_dst =
+        create_memo_transfer_account(&mut svm, &payer, &fee_memo_mint.pubkey(), true);
+
+    let out_tax = TransferFeeConfig::new(200, 50_000).unwrap();
+    let (r_in_fee, r_out_fee) = effective_reserves_for_swap(&fee_ps, !fee_t22_is_0);
+    let quoted_in = swap_base_input_with_transfer_fees(
+        1_000_000,
+        r_in_fee,
+        r_out_fee,
+        &fee_cfg,
+        &TransferFeeConfig::NONE,
+        &out_tax,
+    )
+    .unwrap();
+
+    // minimum_amount_out = quoted_net_out + 1 must revert SlippageExceeded (6026) (proves single-transfer exact net).
+    let slippage_ix = build_swap_base_in_ix_with_extra(
+        &payer.pubkey(),
+        &fee_pool,
+        fee_spl_src,
+        &fee_memo_dst.pubkey(),
+        !fee_t22_is_0,
+        &fee_ps,
+        None,
+        SwapBaseInIx::new(1_000_000, quoted_in.net_user_amount_out + 1, 0, 0, 0),
+        std::slice::from_ref(&memo_readonly_meta),
+    );
+    let err_slip = send_tx_expect_err(&mut svm, &payer, &[], &[slippage_ix]);
+    assert_custom_err(err_slip, ProtocolError::SlippageExceeded);
+
+    // minimum_amount_out = quoted_net_out with trailing [READ] SPL_MEMO_ID succeeds with exact single-transfer tax.
+    let fee_swap_in_ix = build_swap_base_in_ix_with_extra(
+        &payer.pubkey(),
+        &fee_pool,
+        fee_spl_src,
+        &fee_memo_dst.pubkey(),
+        !fee_t22_is_0,
+        &fee_ps,
+        None,
+        SwapBaseInIx::new(1_000_000, quoted_in.net_user_amount_out, 0, 0, 0),
+        std::slice::from_ref(&memo_readonly_meta),
+    );
+    assert!(
+        fee_swap_in_ix
+            .accounts
+            .last()
+            .is_some_and(|m| m.pubkey == SPL_MEMO_ID && !m.is_writable),
+        "SPL_MEMO_ID must be strictly read-only"
+    );
+    let pre_fee_in = read_token_amount(&svm, &fee_memo_dst.pubkey());
+    let fee_in_meta = send_tx(&mut svm, &payer, &[], &[fee_swap_in_ix]);
+    let post_fee_in = read_token_amount(&svm, &fee_memo_dst.pubkey());
+    assert_eq!(post_fee_in - pre_fee_in, quoted_in.net_user_amount_out);
+    let fee_in_ev = decode_events_from_meta(&fee_in_meta)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AmmEvent::Swap(s) => Some(s),
+            _ => None,
+        })
+        .expect("SwapEvent must be emitted");
+    assert_eq!(fee_in_ev.net_amount_out, quoted_in.net_user_amount_out);
+    assert_eq!(
+        fee_in_ev.outbound_transfer_fee,
+        quoted_in.outbound_transfer_fee
+    );
+
+    // SwapBaseOut targeting target_net_out with trailing [READ] SPL_MEMO_ID succeeds with amm_math parity.
+    let fee_ps_after = read_pool_state(&svm, &fee_pool);
+    let (r_in_fee_2, r_out_fee_2) = effective_reserves_for_swap(&fee_ps_after, !fee_t22_is_0);
+    let target_net_out = 3_000_000u64;
+    let quoted_out = swap_base_output_with_transfer_fees(
+        target_net_out,
+        r_in_fee_2,
+        r_out_fee_2,
+        &fee_cfg,
+        &TransferFeeConfig::NONE,
+        &out_tax,
+    )
+    .unwrap();
+    let fee_swap_out_ix = build_swap_base_out_ix_with_extra(
+        &payer.pubkey(),
+        &fee_pool,
+        fee_spl_src,
+        &fee_memo_dst.pubkey(),
+        !fee_t22_is_0,
+        &fee_ps_after,
+        None,
+        SwapBaseOutIx::new(quoted_out.gross_user_amount_in, target_net_out, 0, 0, 0),
+        std::slice::from_ref(&memo_readonly_meta),
+    );
+    assert!(
+        fee_swap_out_ix
+            .accounts
+            .last()
+            .is_some_and(|m| m.pubkey == SPL_MEMO_ID && !m.is_writable),
+        "SPL_MEMO_ID must be strictly read-only"
+    );
+    let pre_fee_out = read_token_amount(&svm, &fee_memo_dst.pubkey());
+    let fee_out_meta = send_tx(&mut svm, &payer, &[], &[fee_swap_out_ix]);
+    let post_fee_out = read_token_amount(&svm, &fee_memo_dst.pubkey());
+    let received_out = post_fee_out - pre_fee_out;
+    assert!(received_out >= target_net_out);
+    assert_eq!(received_out, quoted_out.net_user_amount_out);
+    let fee_out_ev = decode_events_from_meta(&fee_out_meta)
+        .into_iter()
+        .find_map(|ev| match ev {
+            AmmEvent::Swap(s) => Some(s),
+            _ => None,
+        })
+        .expect("SwapEvent must be emitted");
+    assert_eq!(fee_out_ev.net_amount_out, quoted_out.net_user_amount_out);
+    assert_eq!(
+        fee_out_ev.outbound_transfer_fee,
+        quoted_out.outbound_transfer_fee
+    );
 }
 
 // ── 5. CpiGuard User Source ATA ──────────────────────────────────────────────

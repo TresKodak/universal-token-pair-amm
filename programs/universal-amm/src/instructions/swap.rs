@@ -54,6 +54,7 @@ struct SwapAccounts<'a> {
     referral_opt: Option<&'a AccountInfo>,
     extra_in: &'a [AccountInfo],
     extra_out: &'a [AccountInfo],
+    memo_program_opt: Option<&'a AccountInfo>,
 }
 
 fn parse_swap_accounts<'a>(
@@ -65,7 +66,9 @@ fn parse_swap_accounts<'a>(
     let fixed_len = if has_referral == 1 { 14 } else { 13 };
     let h_in = usize::from(hook_in_len);
     let h_out = usize::from(hook_out_len);
-    if accounts.len() < fixed_len + h_in + h_out {
+    let extra_in_end = fixed_len + h_in;
+    let extra_out_end = extra_in_end + h_out;
+    if accounts.len() < extra_out_end {
         return Err(ProtocolError::MissingTransferHookExtraAccounts.into());
     }
     let payer = &accounts[0];
@@ -109,8 +112,9 @@ fn parse_swap_accounts<'a>(
         output_token_mint,
         event_authority,
         referral_opt,
-        extra_in: &accounts[fixed_len..fixed_len + h_in],
-        extra_out: &accounts[fixed_len + h_in..fixed_len + h_in + h_out],
+        extra_in: &accounts[fixed_len..extra_in_end],
+        extra_out: &accounts[extra_in_end..extra_out_end],
+        memo_program_opt: crate::cpi::find_memo_program(&accounts[extra_out_end..]),
     })
 }
 
@@ -279,6 +283,11 @@ fn swap_base_in_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let auth_signer = Signer::from(&auth_seeds);
 
     let pre_user_out = read_token_amount(sa.user_output_token)?;
+    crate::cpi::maybe_emit_transfer_memo(
+        sa.output_token_program,
+        sa.user_output_token,
+        sa.memo_program_opt,
+    )?;
     token_transfer_checked(
         sa.output_token_program,
         sa.output_vault,
@@ -304,6 +313,11 @@ fn swap_base_in_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
 
     if let Some(ref_acc) = sa.referral_opt {
         if referral_fee > 0 {
+            crate::cpi::maybe_emit_transfer_memo(
+                sa.input_token_program,
+                ref_acc,
+                sa.memo_program_opt,
+            )?;
             token_transfer_checked(
                 sa.input_token_program,
                 sa.input_vault,
@@ -479,6 +493,11 @@ fn swap_base_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let auth_signer = Signer::from(&auth_seeds);
 
     let pre_user_out = read_token_amount(sa.user_output_token)?;
+    crate::cpi::maybe_emit_transfer_memo(
+        sa.output_token_program,
+        sa.user_output_token,
+        sa.memo_program_opt,
+    )?;
     token_transfer_checked(
         sa.output_token_program,
         sa.output_vault,
@@ -504,6 +523,11 @@ fn swap_base_out_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
 
     if let Some(ref_acc) = sa.referral_opt {
         if referral_fee > 0 {
+            crate::cpi::maybe_emit_transfer_memo(
+                sa.input_token_program,
+                ref_acc,
+                sa.memo_program_opt,
+            )?;
             token_transfer_checked(
                 sa.input_token_program,
                 sa.input_vault,
