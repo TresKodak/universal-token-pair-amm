@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn account_data_requires_incoming_memo_handles_all_tlv_cases() {
         // Bare 165B SPL account and 166B Token-2022 header without TLV -> false.
-        assert!(!account_data_requires_incoming_memo(&vec![0u8; 165]));
+        assert!(!account_data_requires_incoming_memo(&[0u8; 165]));
         let bare_t22 = make_t22_account(2, &[]);
         assert_eq!(bare_t22.len(), 166);
         assert!(!account_data_requires_incoming_memo(&bare_t22));

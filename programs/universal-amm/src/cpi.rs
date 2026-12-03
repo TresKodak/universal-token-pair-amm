@@ -434,7 +434,7 @@ pub fn ata_create_idempotent(
 
 /// Scans `trailing_accounts` for the canonical SPL Memo v2 program (`amm_abi::SPL_MEMO_PROGRAM_ID`).
 #[inline]
-pub fn find_memo_program<'a>(trailing_accounts: &'a [AccountInfo]) -> Option<&'a AccountInfo> {
+pub fn find_memo_program(trailing_accounts: &[AccountInfo]) -> Option<&AccountInfo> {
     trailing_accounts
         .iter()
         .find(|acc| acc.key() == &amm_abi::SPL_MEMO_PROGRAM_ID)
