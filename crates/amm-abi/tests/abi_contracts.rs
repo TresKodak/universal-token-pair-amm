@@ -280,6 +280,18 @@ fn all_account_and_event_discriminators_match_sha256_spec() {
         sha256_disc(b"event:ExcessLamportsSweptEvent"),
         EXCESS_LAMPORTS_SWEPT_EVENT_DISCRIMINATOR
     );
+    assert_eq!(
+        sha256_disc(b"event:PoolStatusUpdatedEvent"),
+        POOL_STATUS_UPDATED_EVENT_DISCRIMINATOR
+    );
+    assert_eq!(
+        sha256_disc(b"event:AmmConfigInitializedEvent"),
+        AMM_CONFIG_INITIALIZED_EVENT_DISCRIMINATOR
+    );
+    assert_eq!(
+        sha256_disc(b"event:PoolCleanedUpEvent"),
+        POOL_CLEANED_UP_EVENT_DISCRIMINATOR
+    );
 }
 
 #[test]
@@ -303,6 +315,10 @@ fn canonical_solana_program_ids_and_token_2022_extension_ids_match_upstream() {
     assert_eq!(
         decode_base58_32("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
         SPL_MEMO_PROGRAM_ID
+    );
+    assert_eq!(
+        decode_base58_32("BPFLoaderUpgradeab1e11111111111111111111111"),
+        BPF_LOADER_UPGRADEABLE_ID
     );
 
     // Exact `spl_token_2022::extension::ExtensionType` `u16` discriminants (`TOKEN_2022_MATRIX.md`)
@@ -661,8 +677,17 @@ fn zero_copy_casts_enforce_alignment_length_discriminator_version_and_twap() {
         cfg.trade_fee_rate = 2_500;
         assert_eq!(cfg.version(), 1);
         assert_eq!(cfg.flags(), 0);
+        assert!(!cfg.has_legacy_spl_ptoken_withdraw_excess());
+        assert_eq!(CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED, 1 << 0);
+        cfg.version_and_flags |= CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED << 8;
+        assert_eq!(cfg.version(), 1);
+        assert_eq!(cfg.flags(), CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED);
+        assert!(cfg.has_legacy_spl_ptoken_withdraw_excess());
     }
     assert_eq!(AmmConfig::from_bytes(&cfg_buf.0).unwrap().index, 7);
+    assert!(AmmConfig::from_bytes(&cfg_buf.0)
+        .unwrap()
+        .has_legacy_spl_ptoken_withdraw_excess());
 
     let mut escrow_buf = AlignedBuf::<256>::zeroed();
     {
@@ -1045,6 +1070,11 @@ fn all_16_phase1_instructions_roundtrip_on_unaligned_slices_and_reject_bad_paddi
         Ok(AmmInstruction::CleanupUnactivatedPool(ix15))
     );
 
+    // Account length constants
+    assert_eq!(instructions::ACCOUNTS_LEN_UPDATE_POOL_STATUS, 5);
+    assert_eq!(instructions::ACCOUNTS_LEN_INITIALIZE_AMM_CONFIG, 10);
+    assert_eq!(instructions::ACCOUNTS_LEN_CLEANUP_UNACTIVATED_POOL, 10);
+
     // Unknown opcode -> InvalidInstructionDiscriminant (6000)
     assert_eq!(
         decode_instruction(&[0x7F]),
@@ -1297,6 +1327,185 @@ fn all_8_self_cpi_events_match_wire_sizes_offsets_and_anti_spoofing_guard() {
     assert_eq!(
         decode_cpi_event(&dirty_sweep),
         Err(AbiError::NonZeroPaddingOrReserved)
+    );
+}
+
+#[test]
+fn administrative_self_cpi_events_layout_offsets_roundtrip_and_reserved_guards() {
+    // 9. PoolStatusUpdatedEvent (120B payload / 136B wire)
+    assert_eq!(size_of::<PoolStatusUpdatedEvent>(), 120);
+    assert_eq!(align_of::<PoolStatusUpdatedEvent>(), 8);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, pool_state), 0);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, amm_config), 32);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, authority), 64);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, timestamp), 96);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, slot), 104);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, old_status), 112);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, new_status), 113);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, authority_class), 114);
+    assert_eq!(offset_of!(PoolStatusUpdatedEvent, reserved), 115);
+
+    let ev_status = PoolStatusUpdatedEvent {
+        pool_state: pubkey_fill(80),
+        amm_config: pubkey_fill(81),
+        authority: pubkey_fill(82),
+        timestamp: 1_795_000_080,
+        slot: 410_000_400,
+        old_status: 0,
+        new_status: EMERGENCY_WITHDRAW_ONLY,
+        authority_class: 1,
+        reserved: [0; 5],
+    };
+    let w_status = ev_status.encode_wire();
+    assert_eq!(w_status.len(), 136);
+    assert_eq!(
+        decode_cpi_event(&w_status),
+        Ok(AmmEvent::PoolStatusUpdated(ev_status))
+    );
+    assert_eq!(
+        decode_instruction(&w_status),
+        Ok(AmmInstruction::SelfCpiEvent(&w_status))
+    );
+    let mut unaligned_status = vec![0xAAu8; w_status.len() + 5];
+    unaligned_status[3..3 + w_status.len()].copy_from_slice(&w_status);
+    assert_eq!(
+        decode_cpi_event(&unaligned_status[3..3 + w_status.len()]),
+        Ok(AmmEvent::PoolStatusUpdated(ev_status))
+    );
+    let mut dirty_status = w_status;
+    dirty_status[131] = 1;
+    assert_eq!(
+        decode_cpi_event(&dirty_status),
+        Err(AbiError::NonZeroPaddingOrReserved)
+    );
+
+    // 10. AmmConfigInitializedEvent (248B payload / 264B wire)
+    assert_eq!(size_of::<AmmConfigInitializedEvent>(), 248);
+    assert_eq!(align_of::<AmmConfigInitializedEvent>(), 8);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, amm_config), 0);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, authority), 32);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, ops_authority), 64);
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, protocol_fee_recipient),
+        96
+    );
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, fund_fee_recipient),
+        128
+    );
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, emergency_pause_authority),
+        160
+    );
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, create_pool_fee_lamports),
+        192
+    );
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, timestamp), 200);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, slot), 208);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, trade_fee_rate), 216);
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, protocol_fee_rate),
+        220
+    );
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, fund_fee_rate), 224);
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, default_creator_fee_rate),
+        228
+    );
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, referral_carveout_rate),
+        232
+    );
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, curve_support_mask),
+        236
+    );
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, index), 240);
+    assert_eq!(
+        offset_of!(AmmConfigInitializedEvent, disable_create_pool),
+        242
+    );
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, authority_class), 243);
+    assert_eq!(offset_of!(AmmConfigInitializedEvent, reserved), 244);
+
+    let ev_cfg = AmmConfigInitializedEvent {
+        amm_config: pubkey_fill(90),
+        authority: pubkey_fill(91),
+        ops_authority: pubkey_fill(92),
+        protocol_fee_recipient: pubkey_fill(93),
+        fund_fee_recipient: pubkey_fill(94),
+        emergency_pause_authority: pubkey_fill(95),
+        create_pool_fee_lamports: 0,
+        timestamp: 1_795_000_090,
+        slot: 410_000_450,
+        trade_fee_rate: 2_500,
+        protocol_fee_rate: 120_000,
+        fund_fee_rate: 80_000,
+        default_creator_fee_rate: 1_000,
+        referral_carveout_rate: 200_000,
+        curve_support_mask: 1,
+        index: 42,
+        disable_create_pool: 0,
+        authority_class: 1,
+        reserved: [0; 4],
+    };
+    let w_cfg = ev_cfg.encode_wire();
+    assert_eq!(w_cfg.len(), 264);
+    assert_eq!(
+        decode_cpi_event(&w_cfg),
+        Ok(AmmEvent::AmmConfigInitialized(ev_cfg))
+    );
+    assert_eq!(
+        decode_instruction(&w_cfg),
+        Ok(AmmInstruction::SelfCpiEvent(&w_cfg))
+    );
+    let mut unaligned_cfg = vec![0xBBu8; w_cfg.len() + 5];
+    unaligned_cfg[2..2 + w_cfg.len()].copy_from_slice(&w_cfg);
+    assert_eq!(
+        decode_cpi_event(&unaligned_cfg[2..2 + w_cfg.len()]),
+        Ok(AmmEvent::AmmConfigInitialized(ev_cfg))
+    );
+    let mut dirty_cfg = w_cfg;
+    dirty_cfg[263] = 1;
+    assert_eq!(
+        decode_cpi_event(&dirty_cfg),
+        Err(AbiError::NonZeroPaddingOrReserved)
+    );
+
+    // 11. PoolCleanedUpEvent (120B payload / 136B wire)
+    assert_eq!(size_of::<PoolCleanedUpEvent>(), 120);
+    assert_eq!(align_of::<PoolCleanedUpEvent>(), 8);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, pool_state), 0);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, pool_creator), 32);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, caller), 64);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, lamports_returned), 96);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, timestamp), 104);
+    assert_eq!(offset_of!(PoolCleanedUpEvent, slot), 112);
+
+    let ev_cleanup = PoolCleanedUpEvent {
+        pool_state: pubkey_fill(100),
+        pool_creator: pubkey_fill(101),
+        caller: pubkey_fill(102),
+        lamports_returned: 4_567_890,
+        timestamp: 1_795_000_100,
+        slot: 410_000_500,
+    };
+    let w_cleanup = ev_cleanup.encode_wire();
+    assert_eq!(w_cleanup.len(), 136);
+    assert_eq!(
+        decode_cpi_event(&w_cleanup),
+        Ok(AmmEvent::PoolCleanedUp(ev_cleanup))
+    );
+    assert_eq!(
+        decode_instruction(&w_cleanup),
+        Ok(AmmInstruction::SelfCpiEvent(&w_cleanup))
+    );
+    let mut unaligned_cleanup = vec![0xCCu8; w_cleanup.len() + 5];
+    unaligned_cleanup[1..1 + w_cleanup.len()].copy_from_slice(&w_cleanup);
+    assert_eq!(
+        decode_cpi_event(&unaligned_cleanup[1..1 + w_cleanup.len()]),
+        Ok(AmmEvent::PoolCleanedUp(ev_cleanup))
     );
 }
 

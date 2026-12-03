@@ -12,9 +12,9 @@ use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_initialize_amm_config_ix, build_initialize_ix, create_ata_and_fund, create_spl_mint,
     decode_events_from_meta, derive_amm_config_pda, derive_canonical_pool_pda, read_pool_state,
-    seed_spl_native_mint, seed_token_2022_native_mint, send_tx, setup_svm_with_both_programs,
-    setup_svm_with_universal_amm, sort_mint_pair, NATIVE_MINT_ID, SPL_TOKEN_ID,
-    TOKEN_2022_NATIVE_MINT_ID,
+    seed_spl_native_mint, seed_token_2022_native_mint, seed_universal_amm_program_data, send_tx,
+    setup_svm_with_both_programs, setup_svm_with_universal_amm, sort_mint_pair, NATIVE_MINT_ID,
+    SPL_TOKEN_ID, TOKEN_2022_NATIVE_MINT_ID,
 };
 
 #[test]
@@ -24,6 +24,7 @@ fn initializes_amm_config_and_pool_in_litesvm_sbf_runtime() {
     let payer = Keypair::new();
     svm.airdrop(&payer.pubkey(), 10 * LAMPORTS_PER_SOL)
         .expect("airdrop to payer must succeed");
+    seed_universal_amm_program_data(&mut svm, Some(&payer.pubkey()));
 
     let protocol_owner = Keypair::new();
     let fund_owner = Keypair::new();

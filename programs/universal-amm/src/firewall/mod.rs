@@ -9,7 +9,9 @@
 pub mod tlv;
 pub mod vault;
 
-pub use tlv::{extract_active_transfer_fee, inspect_mint, MintInspection};
+pub use tlv::{
+    account_requires_incoming_memo, extract_active_transfer_fee, inspect_mint, MintInspection,
+};
 pub use vault::verify_vault_guards;
 
 #[cfg(test)]

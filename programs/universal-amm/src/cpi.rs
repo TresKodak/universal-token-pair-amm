@@ -431,3 +431,37 @@ pub fn ata_create_idempotent(
     )?;
     Ok(())
 }
+
+/// Scans `trailing_accounts` for the canonical SPL Memo v2 program (`amm_abi::SPL_MEMO_PROGRAM_ID`).
+#[inline]
+pub fn find_memo_program<'a>(trailing_accounts: &'a [AccountInfo]) -> Option<&'a AccountInfo> {
+    trailing_accounts
+        .iter()
+        .find(|acc| acc.key() == &amm_abi::SPL_MEMO_PROGRAM_ID)
+}
+
+/// Emits a `DEFAULT_SWAP_MEMO` CPI to SPL Memo v2 when `destination` requires incoming
+/// `MemoTransfer` memos and `memo_program_opt` provides `SPL_MEMO_PROGRAM_ID`.
+///
+/// If `memo_program_opt` is `None` while `MemoTransfer` is active, returns `Ok(())` so the
+/// subsequent Token-2022 `TransferChecked` deterministically reverts with `Custom(36)` (`NoMemo`).
+pub fn maybe_emit_transfer_memo(
+    token_program: &AccountInfo,
+    destination: &AccountInfo,
+    memo_program_opt: Option<&AccountInfo>,
+) -> AmmResult {
+    if !crate::firewall::account_requires_incoming_memo(destination, token_program) {
+        return Ok(());
+    }
+    if let Some(memo) = memo_program_opt {
+        if memo.key() == &amm_abi::SPL_MEMO_PROGRAM_ID {
+            let ix = Instruction {
+                program_id: memo.key(),
+                accounts: &[],
+                data: amm_abi::seeds::DEFAULT_SWAP_MEMO,
+            };
+            invoke(&ix, &[])?;
+        }
+    }
+    Ok(())
+}

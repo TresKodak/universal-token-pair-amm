@@ -46,6 +46,12 @@ pub const SPL_MEMO_PROGRAM_ID: PubkeyBytes = [
     0x7c, 0x35, 0xb5, 0xdd, 0xbc, 0x92, 0xbb, 0x81, 0xe4, 0x1f, 0xa8, 0x40, 0x41, 0x05, 0x44, 0x8d,
 ];
 
+/// Solana BPF Loader Upgradeable Program ID (`BPFLoaderUpgradeab1e11111111111111111111111`).
+pub const BPF_LOADER_UPGRADEABLE_ID: PubkeyBytes = [
+    2, 168, 246, 145, 78, 136, 161, 176, 226, 16, 21, 62, 247, 99, 174, 43, 0, 194, 185, 61, 22,
+    193, 36, 210, 192, 83, 122, 16, 4, 128, 0, 0,
+];
+
 // ── Canonical PDA Seed Prefixes (`SPEC.md` §2.4, §2.5, §4.2; `EVENTS.md` §1.2) ──
 
 /// Canonical pool PDA seed prefix (`[b"pool", &[curve_type], amm_config, token_0_mint, token_1_mint, &pool_nonce.to_le_bytes()]`).

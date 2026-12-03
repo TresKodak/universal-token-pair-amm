@@ -35,6 +35,9 @@ pub const SYSTEM_PROGRAM_ID: Address = address!("1111111111111111111111111111111
 pub const NATIVE_MINT_ID: Address = address!("So11111111111111111111111111111111111111112");
 pub const TOKEN_2022_NATIVE_MINT_ID: Address =
     address!("9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP");
+pub const BPF_LOADER_UPGRADEABLE_ID: Address =
+    address!("BPFLoaderUpgradeab1e11111111111111111111111");
+pub const SPL_MEMO_ID: Address = address!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 pub const BASE_MINT_LEN: usize = 82;
 pub const BASE_ACCOUNT_LEN: usize = 165;
@@ -206,6 +209,43 @@ pub fn seed_token_2022_native_mint(svm: &mut LiteSVM) {
         },
     )
     .expect("seeding TOKEN_2022_NATIVE_MINT_ID in LiteSVM must succeed");
+}
+
+/// Derives the canonical BPF Loader Upgradeable `ProgramData` PDA for `universal-amm`.
+pub fn derive_universal_amm_program_data_pda() -> (Address, u8) {
+    let program_id = Address::new_from_array(universal_amm::ID);
+    Address::find_program_address(&[program_id.as_ref()], &BPF_LOADER_UPGRADEABLE_ID)
+}
+
+/// Seeds `UpgradeableLoaderState::ProgramData` bytes (`3u32` LE + `0u64` slot + Option tag + 32B pubkey)
+/// for `universal-amm` into LiteSVM, owned by `BPF_LOADER_UPGRADEABLE_ID`.
+pub fn seed_universal_amm_program_data(
+    svm: &mut LiteSVM,
+    upgrade_authority: Option<&Address>,
+) -> Address {
+    let (program_data_pda, _) = derive_universal_amm_program_data_pda();
+    let mut data = vec![0u8; 45];
+    data[0..4].copy_from_slice(&3u32.to_le_bytes());
+    data[4..12].copy_from_slice(&0u64.to_le_bytes());
+    if let Some(auth) = upgrade_authority {
+        data[12] = 1;
+        data[13..45].copy_from_slice(auth.as_ref());
+    } else {
+        data[12] = 0;
+    }
+    let rent = svm.get_sysvar::<Rent>().minimum_balance(data.len());
+    svm.set_account(
+        program_data_pda,
+        Account {
+            lamports: rent,
+            data,
+            owner: BPF_LOADER_UPGRADEABLE_ID,
+            executable: false,
+            rent_epoch: 0,
+        },
+    )
+    .expect("seeding universal-amm ProgramData in LiteSVM must succeed");
+    program_data_pda
 }
 
 /// Sends a transaction and asserts it succeeds.
@@ -721,6 +761,37 @@ pub fn decode_events_from_meta(meta: &TransactionMetadata) -> Vec<AmmEvent> {
 // ── Universal AMM Instruction Builders ───────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
+pub fn build_initialize_amm_config_ix_with_proof(
+    authority: &Address,
+    ops_authority: &Address,
+    governance_proof: &Address,
+    amm_config: &Address,
+    protocol_fee_recipient: &Address,
+    fund_fee_recipient: &Address,
+    emergency_pause_authority: &Address,
+    args: InitializeAmmConfigIx,
+) -> Instruction {
+    let (event_authority, _) = derive_event_authority_pda();
+    let program_id = Address::new_from_array(universal_amm::ID);
+    Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new(*authority, true),
+            AccountMeta::new(*amm_config, false),
+            AccountMeta::new_readonly(*protocol_fee_recipient, false),
+            AccountMeta::new_readonly(*fund_fee_recipient, false),
+            AccountMeta::new_readonly(*emergency_pause_authority, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(*governance_proof, false),
+            AccountMeta::new_readonly(*ops_authority, false),
+            AccountMeta::new_readonly(event_authority, false),
+            AccountMeta::new_readonly(program_id, false),
+        ],
+        data: args.encode().to_vec(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build_initialize_amm_config_ix(
     ops_authority: &Address,
     amm_config: &Address,
@@ -729,18 +800,17 @@ pub fn build_initialize_amm_config_ix(
     emergency_pause_authority: &Address,
     args: InitializeAmmConfigIx,
 ) -> Instruction {
-    Instruction {
-        program_id: Address::new_from_array(universal_amm::ID),
-        accounts: vec![
-            AccountMeta::new(*ops_authority, true),
-            AccountMeta::new(*amm_config, false),
-            AccountMeta::new_readonly(*protocol_fee_recipient, false),
-            AccountMeta::new_readonly(*fund_fee_recipient, false),
-            AccountMeta::new_readonly(*emergency_pause_authority, false),
-            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
-        ],
-        data: args.encode().to_vec(),
-    }
+    let (program_data, _) = derive_universal_amm_program_data_pda();
+    build_initialize_amm_config_ix_with_proof(
+        ops_authority,
+        ops_authority,
+        &program_data,
+        amm_config,
+        protocol_fee_recipient,
+        fund_fee_recipient,
+        emergency_pause_authority,
+        args,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -880,30 +950,56 @@ pub fn build_withdraw_ix(
     pool: &PoolState,
     args: WithdrawIx,
 ) -> Instruction {
+    build_withdraw_ix_with_extra(
+        withdrawer,
+        pool_state,
+        user_token_0,
+        user_token_1,
+        user_lp_token,
+        pool,
+        args,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_withdraw_ix_with_extra(
+    withdrawer: &Address,
+    pool_state: &Address,
+    user_token_0: &Address,
+    user_token_1: &Address,
+    user_lp_token: &Address,
+    pool: &PoolState,
+    args: WithdrawIx,
+    extra_accounts: &[AccountMeta],
+) -> Instruction {
     let (pool_authority, _) = derive_pool_authority_pda(pool_state);
     let (event_authority, _) = derive_event_authority_pda();
     let program_id = Address::new_from_array(universal_amm::ID);
 
+    let mut accounts = vec![
+        AccountMeta::new_readonly(*withdrawer, true),
+        AccountMeta::new_readonly(pool_authority, false),
+        AccountMeta::new(*pool_state, false),
+        AccountMeta::new(Address::new_from_array(pool.lp_mint), false),
+        AccountMeta::new(*user_token_0, false),
+        AccountMeta::new(*user_token_1, false),
+        AccountMeta::new(*user_lp_token, false),
+        AccountMeta::new(Address::new_from_array(pool.token_0_vault), false),
+        AccountMeta::new(Address::new_from_array(pool.token_1_vault), false),
+        AccountMeta::new_readonly(Address::new_from_array(pool.token_0_mint), false),
+        AccountMeta::new_readonly(Address::new_from_array(pool.token_1_mint), false),
+        AccountMeta::new_readonly(Address::new_from_array(pool.token_0_program), false),
+        AccountMeta::new_readonly(Address::new_from_array(pool.token_1_program), false),
+        AccountMeta::new_readonly(SPL_TOKEN_ID, false),
+        AccountMeta::new_readonly(event_authority, false),
+        AccountMeta::new_readonly(program_id, false),
+    ];
+    accounts.extend_from_slice(extra_accounts);
+
     Instruction {
         program_id,
-        accounts: vec![
-            AccountMeta::new_readonly(*withdrawer, true),
-            AccountMeta::new_readonly(pool_authority, false),
-            AccountMeta::new(*pool_state, false),
-            AccountMeta::new(Address::new_from_array(pool.lp_mint), false),
-            AccountMeta::new(*user_token_0, false),
-            AccountMeta::new(*user_token_1, false),
-            AccountMeta::new(*user_lp_token, false),
-            AccountMeta::new(Address::new_from_array(pool.token_0_vault), false),
-            AccountMeta::new(Address::new_from_array(pool.token_1_vault), false),
-            AccountMeta::new_readonly(Address::new_from_array(pool.token_0_mint), false),
-            AccountMeta::new_readonly(Address::new_from_array(pool.token_1_mint), false),
-            AccountMeta::new_readonly(Address::new_from_array(pool.token_0_program), false),
-            AccountMeta::new_readonly(Address::new_from_array(pool.token_1_program), false),
-            AccountMeta::new_readonly(SPL_TOKEN_ID, false),
-            AccountMeta::new_readonly(event_authority, false),
-            AccountMeta::new_readonly(program_id, false),
-        ],
+        accounts,
         data: args.encode().to_vec(),
     }
 }
@@ -918,6 +1014,31 @@ pub fn build_swap_base_in_ix(
     pool: &PoolState,
     referral_opt: Option<&Address>,
     args: SwapBaseInIx,
+) -> Instruction {
+    build_swap_base_in_ix_with_extra(
+        payer,
+        pool_state,
+        user_input_token,
+        user_output_token,
+        zero_for_one,
+        pool,
+        referral_opt,
+        args,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_swap_base_in_ix_with_extra(
+    payer: &Address,
+    pool_state: &Address,
+    user_input_token: &Address,
+    user_output_token: &Address,
+    zero_for_one: bool,
+    pool: &PoolState,
+    referral_opt: Option<&Address>,
+    args: SwapBaseInIx,
+    extra_accounts: &[AccountMeta],
 ) -> Instruction {
     let (pool_authority, _) = derive_pool_authority_pda(pool_state);
     let (event_authority, _) = derive_event_authority_pda();
@@ -961,6 +1082,7 @@ pub fn build_swap_base_in_ix(
     if let Some(ref_acc) = referral_opt {
         accounts.push(AccountMeta::new(*ref_acc, false));
     }
+    accounts.extend_from_slice(extra_accounts);
 
     Instruction {
         program_id,
@@ -980,6 +1102,31 @@ pub fn build_swap_base_out_ix(
     referral_opt: Option<&Address>,
     args: SwapBaseOutIx,
 ) -> Instruction {
+    build_swap_base_out_ix_with_extra(
+        payer,
+        pool_state,
+        user_input_token,
+        user_output_token,
+        zero_for_one,
+        pool,
+        referral_opt,
+        args,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_swap_base_out_ix_with_extra(
+    payer: &Address,
+    pool_state: &Address,
+    user_input_token: &Address,
+    user_output_token: &Address,
+    zero_for_one: bool,
+    pool: &PoolState,
+    referral_opt: Option<&Address>,
+    args: SwapBaseOutIx,
+    extra_accounts: &[AccountMeta],
+) -> Instruction {
     let (pool_authority, _) = derive_pool_authority_pda(pool_state);
     let (event_authority, _) = derive_event_authority_pda();
     let program_id = Address::new_from_array(universal_amm::ID);
@@ -1022,6 +1169,7 @@ pub fn build_swap_base_out_ix(
     if let Some(ref_acc) = referral_opt {
         accounts.push(AccountMeta::new(*ref_acc, false));
     }
+    accounts.extend_from_slice(extra_accounts);
 
     Instruction {
         program_id,
@@ -1046,6 +1194,29 @@ pub fn build_update_pool_status_ix(
             AccountMeta::new(*pool_state, false),
             AccountMeta::new_readonly(event_authority, false),
             AccountMeta::new_readonly(program_id, false),
+        ],
+        data: UpdatePoolStatusIx::new(new_status).encode().to_vec(),
+    }
+}
+
+pub fn build_update_pool_status_ix_with_program_data(
+    authority: &Address,
+    amm_config: &Address,
+    pool_state: &Address,
+    program_data: &Address,
+    new_status: u8,
+) -> Instruction {
+    let (event_authority, _) = derive_event_authority_pda();
+    let program_id = Address::new_from_array(universal_amm::ID);
+    Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new_readonly(*authority, true),
+            AccountMeta::new_readonly(*amm_config, false),
+            AccountMeta::new(*pool_state, false),
+            AccountMeta::new_readonly(event_authority, false),
+            AccountMeta::new_readonly(program_id, false),
+            AccountMeta::new_readonly(*program_data, false),
         ],
         data: UpdatePoolStatusIx::new(new_status).encode().to_vec(),
     }
@@ -1130,6 +1301,7 @@ pub fn build_cleanup_unactivated_pool_ix(
     pool: &PoolState,
 ) -> Instruction {
     let (pool_authority, _) = derive_pool_authority_pda(pool_state);
+    let (event_authority, _) = derive_event_authority_pda();
     let program_id = Address::new_from_array(universal_amm::ID);
     Instruction {
         program_id,
@@ -1142,6 +1314,8 @@ pub fn build_cleanup_unactivated_pool_ix(
             AccountMeta::new(Address::new_from_array(pool.token_1_vault), false),
             AccountMeta::new_readonly(Address::new_from_array(pool.token_0_program), false),
             AccountMeta::new_readonly(Address::new_from_array(pool.token_1_program), false),
+            AccountMeta::new_readonly(event_authority, false),
+            AccountMeta::new_readonly(program_id, false),
         ],
         data: CleanupUnactivatedPoolIx::new().encode().to_vec(),
     }

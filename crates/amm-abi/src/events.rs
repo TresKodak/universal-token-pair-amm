@@ -42,6 +42,18 @@ pub const FEE_CLAIM_EVENT_DISCRIMINATOR: [u8; 8] = [0x79, 0x9a, 0x57, 0x08, 0xea
 pub const EXCESS_LAMPORTS_SWEPT_EVENT_DISCRIMINATOR: [u8; 8] =
     [0xc5, 0x59, 0x4a, 0x6a, 0x9f, 0x92, 0x84, 0xff];
 
+/// `sha256("event:PoolStatusUpdatedEvent")[0..8]` = `0x683081d0e5c11315`.
+pub const POOL_STATUS_UPDATED_EVENT_DISCRIMINATOR: [u8; 8] =
+    [0x68, 0x30, 0x81, 0xd0, 0xe5, 0xc1, 0x13, 0x15];
+
+/// `sha256("event:AmmConfigInitializedEvent")[0..8]` = `0x590b2a0eadcbde7b`.
+pub const AMM_CONFIG_INITIALIZED_EVENT_DISCRIMINATOR: [u8; 8] =
+    [0x59, 0x0b, 0x2a, 0x0e, 0xad, 0xcb, 0xde, 0x7b];
+
+/// `sha256("event:PoolCleanedUpEvent")[0..8]` = `0x8e8441c7107eae7d`.
+pub const POOL_CLEANED_UP_EVENT_DISCRIMINATOR: [u8; 8] =
+    [0x8e, 0x84, 0x41, 0xc7, 0x10, 0x7e, 0xae, 0x7d];
+
 /// Anti-spoofing entrypoint check (`EVENTS.md` §1.3 item 4):
 /// Verifies that an instruction beginning with [`EVENT_IX_TAG_LE`] was invoked via `invoke_signed`
 /// by the program's own `EVENT_AUTHORITY_PDA` (`accounts[0].key == expected && is_signer == true`),
@@ -894,9 +906,252 @@ impl ExcessLamportsSweptEvent {
     }
 }
 
+// ── 3.9 `PoolStatusUpdatedEvent` (`120` B Payload / `136` B Wire) ────────────
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolStatusUpdatedEvent {
+    pub pool_state: PubkeyBytes, //   0..32  (wire  16..48)
+    pub amm_config: PubkeyBytes, //  32..64  (wire  48..80)
+    pub authority: PubkeyBytes,  //  64..96  (wire  80..112)
+    pub timestamp: i64,          //  96..104 (wire 112..120)
+    pub slot: u64,               // 104..112 (wire 120..128)
+    pub old_status: u8,          // 112..113 (wire 128..129)
+    pub new_status: u8,          // 113..114 (wire 129..130)
+    pub authority_class: u8,     // 114..115 (wire 130..131) - 0 = OpsOrEmergency, 1 = UpgradeAuthority
+    pub reserved: [u8; 5],       // 115..120 (wire 131..136)
+}
+
+const _: () = assert!(
+    core::mem::size_of::<PoolStatusUpdatedEvent>() == 120
+        && core::mem::align_of::<PoolStatusUpdatedEvent>() == 8
+);
+
+impl PoolStatusUpdatedEvent {
+    pub const DISCRIMINATOR: [u8; 8] = POOL_STATUS_UPDATED_EVENT_DISCRIMINATOR;
+    pub const PAYLOAD_LEN: usize = 120;
+    pub const WIRE_LEN: usize = 136;
+
+    pub fn encode_payload(&self) -> [u8; Self::PAYLOAD_LEN] {
+        let mut p = [0u8; Self::PAYLOAD_LEN];
+        p[0..32].copy_from_slice(&self.pool_state);
+        p[32..64].copy_from_slice(&self.amm_config);
+        p[64..96].copy_from_slice(&self.authority);
+        p[96..104].copy_from_slice(&self.timestamp.to_le_bytes());
+        p[104..112].copy_from_slice(&self.slot.to_le_bytes());
+        p[112] = self.old_status;
+        p[113] = self.new_status;
+        p[114] = self.authority_class;
+        p
+    }
+
+    pub fn encode_wire(&self) -> [u8; Self::WIRE_LEN] {
+        let mut w = [0u8; Self::WIRE_LEN];
+        w[0..8].copy_from_slice(&EVENT_IX_TAG_LE);
+        w[8..16].copy_from_slice(&Self::DISCRIMINATOR);
+        w[16..].copy_from_slice(&self.encode_payload());
+        w
+    }
+
+    pub fn decode_payload(p: &[u8]) -> Result<Self, AbiError> {
+        if p.len() != Self::PAYLOAD_LEN {
+            return Err(AbiError::InvalidLength {
+                expected: Self::PAYLOAD_LEN,
+                actual: p.len(),
+            });
+        }
+        require_zero_reserved(&p[115..120])?;
+        Ok(Self {
+            pool_state: read_pubkey(p, 0),
+            amm_config: read_pubkey(p, 32),
+            authority: read_pubkey(p, 64),
+            timestamp: read_i64(p, 96),
+            slot: read_u64(p, 104),
+            old_status: p[112],
+            new_status: p[113],
+            authority_class: p[114],
+            reserved: [0; 5],
+        })
+    }
+
+    pub fn decode_wire(wire: &[u8]) -> Result<Self, AbiError> {
+        let p = validate_wire_envelope(wire, &Self::DISCRIMINATOR, Self::WIRE_LEN)?;
+        Self::decode_payload(p)
+    }
+}
+
+// ── 3.10 `AmmConfigInitializedEvent` (`248` B Payload / `264` B Wire) ────────
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmmConfigInitializedEvent {
+    pub amm_config: PubkeyBytes,                //   0..32  (wire  16..48)
+    pub authority: PubkeyBytes,                 //  32..64  (wire  48..80)
+    pub ops_authority: PubkeyBytes,             //  64..96  (wire  80..112)
+    pub protocol_fee_recipient: PubkeyBytes,    //  96..128 (wire 112..144)
+    pub fund_fee_recipient: PubkeyBytes,        // 128..160 (wire 144..176)
+    pub emergency_pause_authority: PubkeyBytes, // 160..192 (wire 176..208)
+    pub create_pool_fee_lamports: u64,          // 192..200 (wire 208..216)
+    pub timestamp: i64,                         // 200..208 (wire 216..224)
+    pub slot: u64,                              // 208..216 (wire 224..232)
+    pub trade_fee_rate: u32,                    // 216..220 (wire 232..236)
+    pub protocol_fee_rate: u32,                 // 220..224 (wire 236..240)
+    pub fund_fee_rate: u32,                     // 224..228 (wire 240..244)
+    pub default_creator_fee_rate: u32,          // 228..232 (wire 244..248)
+    pub referral_carveout_rate: u32,            // 232..236 (wire 248..252)
+    pub curve_support_mask: u32,                // 236..240 (wire 252..256)
+    pub index: u16,                             // 240..242 (wire 256..258)
+    pub disable_create_pool: u8,                // 242..243 (wire 258..259)
+    pub authority_class: u8,                    // 243..244 (wire 259..260) - 0 = RootOpsAuthority, 1 = UpgradeAuthority
+    pub reserved: [u8; 4],                      // 244..248 (wire 260..264)
+}
+
+const _: () = assert!(
+    core::mem::size_of::<AmmConfigInitializedEvent>() == 248
+        && core::mem::align_of::<AmmConfigInitializedEvent>() == 8
+);
+
+impl AmmConfigInitializedEvent {
+    pub const DISCRIMINATOR: [u8; 8] = AMM_CONFIG_INITIALIZED_EVENT_DISCRIMINATOR;
+    pub const PAYLOAD_LEN: usize = 248;
+    pub const WIRE_LEN: usize = 264;
+
+    pub fn encode_payload(&self) -> [u8; Self::PAYLOAD_LEN] {
+        let mut p = [0u8; Self::PAYLOAD_LEN];
+        p[0..32].copy_from_slice(&self.amm_config);
+        p[32..64].copy_from_slice(&self.authority);
+        p[64..96].copy_from_slice(&self.ops_authority);
+        p[96..128].copy_from_slice(&self.protocol_fee_recipient);
+        p[128..160].copy_from_slice(&self.fund_fee_recipient);
+        p[160..192].copy_from_slice(&self.emergency_pause_authority);
+        p[192..200].copy_from_slice(&self.create_pool_fee_lamports.to_le_bytes());
+        p[200..208].copy_from_slice(&self.timestamp.to_le_bytes());
+        p[208..216].copy_from_slice(&self.slot.to_le_bytes());
+        p[216..220].copy_from_slice(&self.trade_fee_rate.to_le_bytes());
+        p[220..224].copy_from_slice(&self.protocol_fee_rate.to_le_bytes());
+        p[224..228].copy_from_slice(&self.fund_fee_rate.to_le_bytes());
+        p[228..232].copy_from_slice(&self.default_creator_fee_rate.to_le_bytes());
+        p[232..236].copy_from_slice(&self.referral_carveout_rate.to_le_bytes());
+        p[236..240].copy_from_slice(&self.curve_support_mask.to_le_bytes());
+        p[240..242].copy_from_slice(&self.index.to_le_bytes());
+        p[242] = self.disable_create_pool;
+        p[243] = self.authority_class;
+        p
+    }
+
+    pub fn encode_wire(&self) -> [u8; Self::WIRE_LEN] {
+        let mut w = [0u8; Self::WIRE_LEN];
+        w[0..8].copy_from_slice(&EVENT_IX_TAG_LE);
+        w[8..16].copy_from_slice(&Self::DISCRIMINATOR);
+        w[16..].copy_from_slice(&self.encode_payload());
+        w
+    }
+
+    pub fn decode_payload(p: &[u8]) -> Result<Self, AbiError> {
+        if p.len() != Self::PAYLOAD_LEN {
+            return Err(AbiError::InvalidLength {
+                expected: Self::PAYLOAD_LEN,
+                actual: p.len(),
+            });
+        }
+        require_zero_reserved(&p[244..248])?;
+        Ok(Self {
+            amm_config: read_pubkey(p, 0),
+            authority: read_pubkey(p, 32),
+            ops_authority: read_pubkey(p, 64),
+            protocol_fee_recipient: read_pubkey(p, 96),
+            fund_fee_recipient: read_pubkey(p, 128),
+            emergency_pause_authority: read_pubkey(p, 160),
+            create_pool_fee_lamports: read_u64(p, 192),
+            timestamp: read_i64(p, 200),
+            slot: read_u64(p, 208),
+            trade_fee_rate: read_u32(p, 216),
+            protocol_fee_rate: read_u32(p, 220),
+            fund_fee_rate: read_u32(p, 224),
+            default_creator_fee_rate: read_u32(p, 228),
+            referral_carveout_rate: read_u32(p, 232),
+            curve_support_mask: read_u32(p, 236),
+            index: read_u16(p, 240),
+            disable_create_pool: p[242],
+            authority_class: p[243],
+            reserved: [0; 4],
+        })
+    }
+
+    pub fn decode_wire(wire: &[u8]) -> Result<Self, AbiError> {
+        let p = validate_wire_envelope(wire, &Self::DISCRIMINATOR, Self::WIRE_LEN)?;
+        Self::decode_payload(p)
+    }
+}
+
+// ── 3.11 `PoolCleanedUpEvent` (`120` B Payload / `136` B Wire) ────────────────
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolCleanedUpEvent {
+    pub pool_state: PubkeyBytes,   //   0..32  (wire  16..48)
+    pub pool_creator: PubkeyBytes, //  32..64  (wire  48..80)
+    pub caller: PubkeyBytes,       //  64..96  (wire  80..112)
+    pub lamports_returned: u64,    //  96..104 (wire 112..120)
+    pub timestamp: i64,            // 104..112 (wire 120..128)
+    pub slot: u64,                 // 112..120 (wire 128..136)
+}
+
+const _: () = assert!(
+    core::mem::size_of::<PoolCleanedUpEvent>() == 120
+        && core::mem::align_of::<PoolCleanedUpEvent>() == 8
+);
+
+impl PoolCleanedUpEvent {
+    pub const DISCRIMINATOR: [u8; 8] = POOL_CLEANED_UP_EVENT_DISCRIMINATOR;
+    pub const PAYLOAD_LEN: usize = 120;
+    pub const WIRE_LEN: usize = 136;
+
+    pub fn encode_payload(&self) -> [u8; Self::PAYLOAD_LEN] {
+        let mut p = [0u8; Self::PAYLOAD_LEN];
+        p[0..32].copy_from_slice(&self.pool_state);
+        p[32..64].copy_from_slice(&self.pool_creator);
+        p[64..96].copy_from_slice(&self.caller);
+        p[96..104].copy_from_slice(&self.lamports_returned.to_le_bytes());
+        p[104..112].copy_from_slice(&self.timestamp.to_le_bytes());
+        p[112..120].copy_from_slice(&self.slot.to_le_bytes());
+        p
+    }
+
+    pub fn encode_wire(&self) -> [u8; Self::WIRE_LEN] {
+        let mut w = [0u8; Self::WIRE_LEN];
+        w[0..8].copy_from_slice(&EVENT_IX_TAG_LE);
+        w[8..16].copy_from_slice(&Self::DISCRIMINATOR);
+        w[16..].copy_from_slice(&self.encode_payload());
+        w
+    }
+
+    pub fn decode_payload(p: &[u8]) -> Result<Self, AbiError> {
+        if p.len() != Self::PAYLOAD_LEN {
+            return Err(AbiError::InvalidLength {
+                expected: Self::PAYLOAD_LEN,
+                actual: p.len(),
+            });
+        }
+        Ok(Self {
+            pool_state: read_pubkey(p, 0),
+            pool_creator: read_pubkey(p, 32),
+            caller: read_pubkey(p, 64),
+            lamports_returned: read_u64(p, 96),
+            timestamp: read_i64(p, 104),
+            slot: read_u64(p, 112),
+        })
+    }
+
+    pub fn decode_wire(wire: &[u8]) -> Result<Self, AbiError> {
+        let p = validate_wire_envelope(wire, &Self::DISCRIMINATOR, Self::WIRE_LEN)?;
+        Self::decode_payload(p)
+    }
+}
+
 // ── Unified Yellowstone gRPC / SDK `emit_cpi!` Wire Decoder ──────────────────
 
-/// Decoded Self-CPI `emit_cpi!` event across all 8 canonical protocol events (`EVENTS.md` §2).
+/// Decoded Self-CPI `emit_cpi!` event across all canonical protocol events (`EVENTS.md` §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AmmEvent {
     Initialize(InitializeEvent),
@@ -907,6 +1162,9 @@ pub enum AmmEvent {
     LpLock(LpLockEvent),
     FeeClaim(FeeClaimEvent),
     ExcessLamportsSwept(ExcessLamportsSweptEvent),
+    PoolStatusUpdated(PoolStatusUpdatedEvent),
+    AmmConfigInitialized(AmmConfigInitializedEvent),
+    PoolCleanedUp(PoolCleanedUpEvent),
 }
 
 /// Decodes a `meta.innerInstructions` Self-CPI wire buffer (`0..8` = [`EVENT_IX_TAG_LE`],
@@ -943,6 +1201,16 @@ pub fn decode_cpi_event(inner_ix_data: &[u8]) -> Result<AmmEvent, AbiError> {
         }
         EXCESS_LAMPORTS_SWEPT_EVENT_DISCRIMINATOR => {
             ExcessLamportsSweptEvent::decode_wire(inner_ix_data).map(AmmEvent::ExcessLamportsSwept)
+        }
+        POOL_STATUS_UPDATED_EVENT_DISCRIMINATOR => {
+            PoolStatusUpdatedEvent::decode_wire(inner_ix_data).map(AmmEvent::PoolStatusUpdated)
+        }
+        AMM_CONFIG_INITIALIZED_EVENT_DISCRIMINATOR => {
+            AmmConfigInitializedEvent::decode_wire(inner_ix_data)
+                .map(AmmEvent::AmmConfigInitialized)
+        }
+        POOL_CLEANED_UP_EVENT_DISCRIMINATOR => {
+            PoolCleanedUpEvent::decode_wire(inner_ix_data).map(AmmEvent::PoolCleanedUp)
         }
         unknown => Err(AbiError::UnknownEventDiscriminator(unknown)),
     }

@@ -40,6 +40,8 @@ pub const ACCOUNTS_LEN_CLAIM_LOCKED_FEE: usize = 18;
 pub const ACCOUNTS_LEN_UNLOCK_VESTED_LP: usize = 9;
 pub const ACCOUNTS_LEN_COLLECT_EXCESS_LAMPORTS: usize = 9;
 pub const ACCOUNTS_LEN_UPDATE_POOL_STATUS: usize = 5;
+pub const ACCOUNTS_LEN_INITIALIZE_AMM_CONFIG: usize = 10;
+pub const ACCOUNTS_LEN_CLEANUP_UNACTIVATED_POOL: usize = 10;
 
 // ── Typed Enumerations for Instruction Arguments ─────────────────────────────
 

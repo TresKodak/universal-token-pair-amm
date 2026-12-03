@@ -29,6 +29,10 @@ pub const POOL_STATE_VERSION: u8 = 1;
 /// Current schema version for `AmmConfig` (`version_and_flags & 0xFF == 1`).
 pub const AMM_CONFIG_VERSION: u8 = 1;
 
+/// Bit `0` of `AmmConfig::flags()` (bit `8` of `version_and_flags`): enables Shape `1`
+/// (`WithdrawExcessLamports` opcode `38`) on legacy SPL Token vaults (default `0` = OFF).
+pub const CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED: u32 = 1 << 0;
+
 /// Current schema version for `LpEscrowState` (`1`).
 pub const LP_ESCROW_STATE_VERSION: u8 = 1;
 
@@ -758,6 +762,12 @@ impl AmmConfig {
     #[inline]
     pub const fn flags(&self) -> u32 {
         self.version_and_flags >> 8
+    }
+
+    /// Returns `true` when [`CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED`] is set in `flags()`.
+    #[inline]
+    pub const fn has_legacy_spl_ptoken_withdraw_excess(&self) -> bool {
+        (self.flags() & CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED) != 0
     }
 
     #[inline]

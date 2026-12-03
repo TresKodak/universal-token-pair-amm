@@ -30,6 +30,7 @@ const VAULT_EXT_TRANSFER_HOOK_LEN: usize = 5; // 4B TLV header + 1B TransferHook
 const VAULT_EXT_PAUSABLE_LEN: usize = 4; // 4B TLV header + 0B PausableAccount
 
 const ACCOUNT_TYPE_MINT: u8 = 1;
+const ACCOUNT_TYPE_ACCOUNT: u8 = 2;
 const ACCOUNT_STATE_INITIALIZED: u8 = 1;
 const ACCOUNT_STATE_FROZEN: u8 = 2;
 
@@ -380,4 +381,114 @@ fn read_u64_le(b: &[u8]) -> u64 {
     let mut arr = [0u8; 8];
     arr.copy_from_slice(b);
     u64::from_le_bytes(arr)
+}
+
+/// Returns `true` when `account` is a Token-2022 token account with an enabled
+/// `MemoTransfer` (`require_incoming_transfer_memos != 0`) TLV extension.
+pub fn account_requires_incoming_memo(account: &AccountInfo, token_program: &AccountInfo) -> bool {
+    if token_program.key() != &SPL_TOKEN_2022_PROGRAM_ID {
+        return false;
+    }
+    let Ok(data) = account.try_borrow_data() else {
+        return false;
+    };
+    account_data_requires_incoming_memo(&data)
+}
+
+pub(crate) fn account_data_requires_incoming_memo(data: &[u8]) -> bool {
+    if data.len() <= TOKEN_2022_TLV_START_OFFSET || data[165] != ACCOUNT_TYPE_ACCOUNT {
+        return false;
+    }
+    let mut cursor = TOKEN_2022_TLV_START_OFFSET;
+    while cursor + 4 <= data.len() {
+        let ext_type = read_u16_le(&data[cursor..cursor + 2]);
+        let ext_len = usize::from(read_u16_le(&data[cursor + 2..cursor + 4]));
+        if ext_type == token_2022_extension::UNINITIALIZED {
+            break;
+        }
+        let val_start = cursor + 4;
+        let Some(val_end) = val_start.checked_add(ext_len) else {
+            break;
+        };
+        if val_end > data.len() {
+            break;
+        }
+        if ext_type == token_2022_extension::MEMO_TRANSFER {
+            if ext_len >= 1 {
+                return data[val_start] != 0;
+            }
+            return false;
+        }
+        cursor = val_end;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::account_data_requires_incoming_memo;
+    use amm_abi::token_2022_extension;
+    use std::{vec, vec::Vec};
+
+    fn make_t22_account(account_type: u8, tlvs: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut buf = vec![0u8; 166];
+        buf[108] = 1; // initialized
+        buf[165] = account_type;
+        for (tag, val) in tlvs {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&(val.len() as u16).to_le_bytes());
+            buf.extend_from_slice(val);
+        }
+        buf
+    }
+
+    #[test]
+    fn account_data_requires_incoming_memo_handles_all_tlv_cases() {
+        // Bare 165B SPL account and 166B Token-2022 header without TLV -> false.
+        assert!(!account_data_requires_incoming_memo(&vec![0u8; 165]));
+        let bare_t22 = make_t22_account(2, &[]);
+        assert_eq!(bare_t22.len(), 166);
+        assert!(!account_data_requires_incoming_memo(&bare_t22));
+
+        // Mint AccountType (1) with MEMO_TRANSFER tag -> false.
+        let mint_type = make_t22_account(1, &[(token_2022_extension::MEMO_TRANSFER, &[1])]);
+        assert!(!account_data_requires_incoming_memo(&mint_type));
+
+        // MEMO_TRANSFER enabled ([1]) -> true; disabled ([0]) -> false.
+        let memo_on = make_t22_account(2, &[(token_2022_extension::MEMO_TRANSFER, &[1])]);
+        assert!(account_data_requires_incoming_memo(&memo_on));
+
+        let memo_off = make_t22_account(2, &[(token_2022_extension::MEMO_TRANSFER, &[0])]);
+        assert!(!account_data_requires_incoming_memo(&memo_off));
+
+        // MEMO_TRANSFER preceded by IMMUTABLE_OWNER -> true.
+        let chained = make_t22_account(
+            2,
+            &[
+                (token_2022_extension::IMMUTABLE_OWNER, &[]),
+                (token_2022_extension::MEMO_TRANSFER, &[1]),
+            ],
+        );
+        assert!(account_data_requires_incoming_memo(&chained));
+
+        // Stops at UNINITIALIZED (0).
+        let after_uninit = make_t22_account(
+            2,
+            &[
+                (token_2022_extension::UNINITIALIZED, &[]),
+                (token_2022_extension::MEMO_TRANSFER, &[1]),
+            ],
+        );
+        assert!(!account_data_requires_incoming_memo(&after_uninit));
+
+        // Zero-length MEMO_TRANSFER or truncated TLV -> false.
+        let zero_len = make_t22_account(2, &[(token_2022_extension::MEMO_TRANSFER, &[])]);
+        assert!(!account_data_requires_incoming_memo(&zero_len));
+
+        let mut truncated = make_t22_account(2, &[]);
+        truncated.extend_from_slice(&token_2022_extension::MEMO_TRANSFER.to_le_bytes());
+        truncated.extend_from_slice(&4u16.to_le_bytes());
+        truncated.push(1);
+        assert!(!account_data_requires_incoming_memo(&truncated));
+    }
 }
