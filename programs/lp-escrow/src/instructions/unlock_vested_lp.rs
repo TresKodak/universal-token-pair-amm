@@ -1,8 +1,9 @@
 //! `UnlockVestedLp` (`0x09`) instruction handler (`SPEC.md` §5.10, `AR-M1-006`).
 
 use amm_abi::{
-    instructions::ACCOUNTS_LEN_UNLOCK_VESTED_LP, LockMode, LpEscrowState, LpLockEvent, PoolState,
-    PoolStatus, ProtocolError, U128Le, UnlockVestedLpIx, LP_ESCROW_SEED, UNIVERSAL_AMM_PROGRAM_ID,
+    instructions::ACCOUNTS_LEN_UNLOCK_VESTED_LP, FeeCollectionMode, LockMode, LpEscrowState,
+    LpLockEvent, PoolState, PoolStatus, ProtocolError, U128Le, UnlockVestedLpIx, LP_ESCROW_SEED,
+    UNIVERSAL_AMM_PROGRAM_ID,
 };
 use amm_math::effective_reserves;
 use pinocchio::{
@@ -118,13 +119,18 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
     };
 
     // Read PoolState ([READ]) — unconditional sovereign exit check (`check_unlock_vested_lp`).
-    let (pool_lp_decimals, lp_supply, r0, r1) = {
+    let (pool_lp_decimals, is_compounding, lp_supply, r0, r1) = {
         let pool_data = pool_state.try_borrow_data()?;
         let pool = PoolState::from_bytes(&pool_data).map_err(map_abi_error)?;
         PoolStatus::from_raw(pool.status)
             .map_err(to_program_error)?
             .check_unlock_vested_lp()
             .map_err(to_program_error)?;
+        let is_compounding = match FeeCollectionMode::from_u8(pool.fee_collection_mode) {
+            Some(FeeCollectionMode::Compounding) => true,
+            Some(_) => false,
+            None => return Err(to_program_error(ProtocolError::InvalidFeeRateConfiguration)),
+        };
         if lp_mint.key() != &pool.lp_mint {
             return Err(to_program_error(ProtocolError::InvalidPdaDerivation));
         }
@@ -142,7 +148,7 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
             pool.creator_fees_token_1,
         )
         .map_err(map_math_error)?;
-        (pool.lp_decimals, pool.lp_supply, r0, r1)
+        (pool.lp_decimals, is_compounding, pool.lp_supply, r0, r1)
     };
 
     let lp_mint_info = read_mint_info(lp_mint, lp_token_program.key())?;
@@ -165,6 +171,7 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
 
     let plan = compute_unlock_vested_lp(UnlockVestedParams {
         lock_mode,
+        is_compounding,
         now,
         start_timestamp,
         cliff_timestamp,

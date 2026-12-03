@@ -86,10 +86,14 @@ fn collect_excess_lamports_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmRe
     if !amm_config.is_owned_by(&crate::ID) {
         return Err(ProtocolError::InvalidAccountOwner.into());
     }
-    let (cfg_ops_authority, cfg_fund_recipient) = {
+    let (cfg_ops_authority, cfg_fund_recipient, legacy_spl_ptoken_enabled) = {
         let cfg_data = amm_config.try_borrow_data()?;
         let cfg = AmmConfig::from_bytes(&cfg_data)?;
-        (cfg.ops_authority, cfg.fund_fee_recipient)
+        (
+            cfg.ops_authority,
+            cfg.fund_fee_recipient,
+            cfg.has_legacy_spl_ptoken_withdraw_excess(),
+        )
     };
 
     if ops_authority.key() != &cfg_ops_authority || recipient.key() != &cfg_fund_recipient {
@@ -112,6 +116,7 @@ fn collect_excess_lamports_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmRe
             target_account,
             token_program,
             event_authority,
+            legacy_spl_ptoken_enabled,
         ),
         ExcessLamportsAccountShape::WsolSyncUnwrap => process_shape_2(
             accounts,
@@ -202,6 +207,7 @@ fn process_shape_0(
 }
 
 /// Shape `1`: Non-native SPL / Token-2022 vault sweep via `WithdrawExcessLamports` (`38`).
+#[allow(clippy::too_many_arguments)]
 fn process_shape_1(
     amm_config: &AccountInfo,
     recipient: &AccountInfo,
@@ -210,6 +216,7 @@ fn process_shape_1(
     target_account: &AccountInfo,
     token_program: &AccountInfo,
     event_authority: &AccountInfo,
+    legacy_spl_ptoken_enabled: bool,
 ) -> AmmResult {
     let expected_native = expected_native_mint(token_program.key())?;
     let (vault_side, authority_bump, pre_vault_tracked, _, _) = validate_pool_and_vault_binding(
@@ -224,6 +231,9 @@ fn process_shape_1(
         read_token_account_fields(target_account, token_program.key())?;
     if vault_mint == expected_native {
         return Err(ProtocolError::NativeVaultRequiresSyncUnwrap.into());
+    }
+    if token_program.key() == &SPL_TOKEN_PROGRAM_ID && !legacy_spl_ptoken_enabled {
+        return Ok(());
     }
 
     let pre_lamports = target_account.lamports();

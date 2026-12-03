@@ -1,11 +1,11 @@
 //! `0x02` `Withdraw` (`SPEC.md` §5.3) and `0x08` `ClaimLockedFee` pool-side CPI settlement (`SPEC.md` §5.9).
 
 use amm_abi::{
-    ClaimLockedFeeIx, FeeClaimEvent, LpEscrowState, PoolState, PoolStatus, ProtocolError,
-    WithdrawEvent, WithdrawIx, LP_ESCROW_PROGRAM_ID, LP_ESCROW_SEED, POOL_AUTHORITY_SEED,
-    SPL_TOKEN_PROGRAM_ID,
+    ClaimLockedFeeIx, FeeClaimEvent, FeeCollectionMode, LpEscrowState, PoolState, PoolStatus,
+    ProtocolError, WithdrawEvent, WithdrawIx, LP_ESCROW_PROGRAM_ID, LP_ESCROW_SEED,
+    POOL_AUTHORITY_SEED, SPL_TOKEN_PROGRAM_ID,
 };
-use amm_math::withdraw_liquidity_floor;
+use amm_math::{mul_div_floor_u256, withdraw_liquidity_floor, Q64, U256};
 use pinocchio::{
     account_info::AccountInfo,
     instruction::{Seed, Signer},
@@ -15,7 +15,9 @@ use pinocchio::{
 };
 
 use crate::{
-    cpi::{token_burn_checked, token_transfer_checked},
+    cpi::{
+        find_memo_program, maybe_emit_transfer_memo, token_burn_checked, token_transfer_checked,
+    },
     error::AmmResult,
     events::{emit_cpi_wire, verify_event_accounts},
     state::{pool_effective_reserves, read_token_amount, update_twap, verify_pool_authority},
@@ -39,6 +41,7 @@ fn withdraw_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     }
     let extra_0 = &accounts[16..16 + hook_0_len];
     let extra_1 = &accounts[16 + hook_0_len..16 + hook_0_len + hook_1_len];
+    let memo_opt = find_memo_program(&accounts[16 + hook_0_len + hook_1_len..]);
 
     let withdrawer = &accounts[0];
     let pool_authority = &accounts[1];
@@ -153,6 +156,7 @@ fn withdraw_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let auth_signer = Signer::from(&auth_seeds);
 
     if gross_0 > 0 {
+        maybe_emit_transfer_memo(token_0_program, user_token_0, memo_opt)?;
         token_transfer_checked(
             token_0_program,
             token_0_vault,
@@ -166,6 +170,7 @@ fn withdraw_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         )?;
     }
     if gross_1 > 0 {
+        maybe_emit_transfer_memo(token_1_program, user_token_1, memo_opt)?;
         token_transfer_checked(
             token_1_program,
             token_1_vault,
@@ -251,6 +256,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     }
     let extra_0 = &accounts[18..18 + hook_0_len];
     let extra_1 = &accounts[18 + hook_0_len..18 + hook_0_len + hook_1_len];
+    let memo_opt = find_memo_program(&accounts[18 + hook_0_len + hook_1_len..]);
 
     let fee_key_holder = &accounts[0];
     let _fee_key_token_account = &accounts[1];
@@ -284,7 +290,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     verify_event_accounts(event_authority, universal_amm_program)?;
 
     // Verify `lp_escrow` PDA `[b"lp_escrow", pool_state, fee_key_mint]` under `LP_ESCROW_PROGRAM_ID`.
-    let fee_key_mint = {
+    let (fee_key_mint, escrow_locked_lp, escrow_cp0, escrow_cp1) = {
         let escrow_data = lp_escrow.try_borrow_data()?;
         let escrow = LpEscrowState::from_bytes(&escrow_data)?;
         if &escrow.pool_state != pool_state.key()
@@ -306,21 +312,28 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         if lp_escrow.key() != &expected_escrow {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
-        escrow.fee_key_mint
+        (
+            escrow.fee_key_mint,
+            escrow.current_locked_lp,
+            escrow.fee_growth_checkpoint_0_x64.to_u128(),
+            escrow.fee_growth_checkpoint_1_x64.to_u128(),
+        )
     };
 
-    if ix.max_lp_fee_shares == 0 {
-        return Err(ProtocolError::ZeroClaimableLockedFees.into());
-    }
-
-    let (authority_bump, mint_0_decimals, mint_1_decimals, lp_decimals, gross_0, gross_1) = {
+    let (
+        is_compounding,
+        authority_bump,
+        mint_0_decimals,
+        mint_1_decimals,
+        lp_decimals,
+        gross_0,
+        gross_1,
+    ) = {
         let mut pool_data = pool_state.try_borrow_mut_data()?;
         let pool = PoolState::from_bytes_mut(&mut pool_data)?;
         if pool.reentrancy_lock != 0 {
             return Err(ProtocolError::ReentrancyDetected.into());
         }
-        // `AR-M1-003`: allowed on `0x02` (DISABLE_WITHDRAW), blocked `6016` on `0x08` (EMERGENCY_WITHDRAW_ONLY).
-        PoolStatus::from_raw(pool.status)?.check_claim_locked_fee()?;
         verify_pool_authority(pool_authority, pool_state.key(), pool.authority_bump)?;
 
         if lp_mint.key() != &pool.lp_mint
@@ -340,43 +353,110 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
             return Err(ProtocolError::VaultSolvencyViolation.into());
         }
 
-        let (r0, r1) = pool_effective_reserves(pool)?;
-        let w = withdraw_liquidity_floor(ix.max_lp_fee_shares, r0, r1, pool.lp_supply)?;
+        let status = PoolStatus::from_raw(pool.status)?;
+        let mode = FeeCollectionMode::from_u8(pool.fee_collection_mode)
+            .ok_or(ProtocolError::InvalidFeeRateConfiguration)?;
 
-        pool.lp_supply = pool
-            .lp_supply
-            .checked_sub(ix.max_lp_fee_shares)
-            .ok_or(ProtocolError::FeeAccountingUnderflow)?;
-        pool.vault_0_amount = pool
-            .vault_0_amount
-            .checked_sub(w.token_0_amount)
-            .ok_or(ProtocolError::FeeAccountingUnderflow)?;
-        pool.vault_1_amount = pool
-            .vault_1_amount
-            .checked_sub(w.token_1_amount)
-            .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+        let (is_compounding, gross_0, gross_1) = match mode {
+            FeeCollectionMode::Compounding => {
+                if ix.max_lp_fee_shares == 0 {
+                    return Err(ProtocolError::ZeroClaimableLockedFees.into());
+                }
+                // `AR-M1-003`: allowed on `0x02` (DISABLE_WITHDRAW), blocked `6016` on `0x08` (EMERGENCY_WITHDRAW_ONLY).
+                status.check_claim_locked_fee()?;
+
+                let (r0, r1) = pool_effective_reserves(pool)?;
+                let w = withdraw_liquidity_floor(ix.max_lp_fee_shares, r0, r1, pool.lp_supply)?;
+
+                pool.lp_supply = pool
+                    .lp_supply
+                    .checked_sub(ix.max_lp_fee_shares)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                pool.vault_0_amount = pool
+                    .vault_0_amount
+                    .checked_sub(w.token_0_amount)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                pool.vault_1_amount = pool
+                    .vault_1_amount
+                    .checked_sub(w.token_1_amount)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                (true, w.token_0_amount, w.token_1_amount)
+            }
+            FeeCollectionMode::BothTokens => {
+                if ix.max_lp_fee_shares != 0 {
+                    return Err(ProtocolError::InvalidInstructionDiscriminant.into());
+                }
+                status.check_claim_locked_fee_with_mode(false)?;
+                if escrow_locked_lp == 0 {
+                    return Err(ProtocolError::ZeroClaimableLockedFees.into());
+                }
+
+                let delta_0 = pool
+                    .fee_growth_global_0_x64
+                    .to_u128()
+                    .checked_sub(escrow_cp0)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                let delta_1 = pool
+                    .fee_growth_global_1_x64
+                    .to_u128()
+                    .checked_sub(escrow_cp1)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+
+                let locked_u256 = U256::from_u64(escrow_locked_lp);
+                let q64_u256 = U256::from_u128(Q64);
+                let gross_0 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)?
+                    .as_u64()?;
+                let gross_1 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)?
+                    .as_u64()?;
+
+                if gross_0 == 0 && gross_1 == 0 {
+                    return Err(ProtocolError::ZeroClaimableLockedFees.into());
+                }
+
+                pool.vault_0_amount = pool
+                    .vault_0_amount
+                    .checked_sub(gross_0)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                pool.vault_1_amount = pool
+                    .vault_1_amount
+                    .checked_sub(gross_1)
+                    .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+                let (nr0, nr1) = pool_effective_reserves(pool)?;
+                if nr0 == 0 || nr1 == 0 {
+                    return Err(ProtocolError::InsufficientReserves.into());
+                }
+                (false, gross_0, gross_1)
+            }
+            FeeCollectionMode::QuoteOnlyToken0 | FeeCollectionMode::QuoteOnlyToken1 => {
+                return Err(ProtocolError::InvalidFeeRateConfiguration.into());
+            }
+        };
+
         pool.reentrancy_lock = 1;
 
         (
+            is_compounding,
             pool.authority_bump,
             pool.mint_0_decimals,
             pool.mint_1_decimals,
             pool.lp_decimals,
-            w.token_0_amount,
-            w.token_1_amount,
+            gross_0,
+            gross_1,
         )
     };
 
-    // Burn excess LP fee shares from `escrow_lp_vault`, authorized by `lp_escrow` (already a signer).
-    token_burn_checked(
-        lp_token_program,
-        escrow_lp_vault,
-        lp_mint,
-        lp_escrow,
-        ix.max_lp_fee_shares,
-        lp_decimals,
-        &[],
-    )?;
+    if is_compounding {
+        // Burn excess LP fee shares from `escrow_lp_vault`, authorized by `lp_escrow` (already a signer).
+        token_burn_checked(
+            lp_token_program,
+            escrow_lp_vault,
+            lp_mint,
+            lp_escrow,
+            ix.max_lp_fee_shares,
+            lp_decimals,
+            &[],
+        )?;
+    }
 
     let auth_bump_seed = [authority_bump];
     let auth_seeds = [
@@ -387,6 +467,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let auth_signer = Signer::from(&auth_seeds);
 
     if gross_0 > 0 {
+        maybe_emit_transfer_memo(token_0_program, recipient_token_0, memo_opt)?;
         token_transfer_checked(
             token_0_program,
             token_0_vault,
@@ -400,6 +481,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         )?;
     }
     if gross_1 > 0 {
+        maybe_emit_transfer_memo(token_1_program, recipient_token_1, memo_opt)?;
         token_transfer_checked(
             token_1_program,
             token_1_vault,
@@ -425,6 +507,11 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         }
     }
 
+    let lp_fee_shares_burned = if is_compounding {
+        ix.max_lp_fee_shares
+    } else {
+        0
+    };
     let ev = FeeClaimEvent {
         pool_state: *pool_state.key(),
         claim_context: *lp_escrow.key(),
@@ -432,7 +519,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         fee_key_mint,
         amount_0_claimed: gross_0,
         amount_1_claimed: gross_1,
-        lp_fee_shares_burned: ix.max_lp_fee_shares,
+        lp_fee_shares_burned,
         timestamp: clock.unix_timestamp,
         slot: clock.slot,
         claim_kind: 0,

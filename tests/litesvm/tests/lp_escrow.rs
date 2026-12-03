@@ -2,10 +2,10 @@ use amm_abi::{
     decode_cpi_event, AmmConfig, AmmEvent, ClaimLockedFeeIx, CollectExcessLamportsIx,
     ExcessLamportsSweptEvent, FeeClaimEvent, InitializeAmmConfigIx, InitializeIx, LockLpIx,
     LpEscrowState, LpLockEvent, PoolState, ProtocolError, SwapBaseInIx, UnlockVestedLpIx,
-    EVENT_AUTHORITY_SEED, LP_ESCROW_SEED, LP_ESCROW_VAULT_SEED, STATUS_DISABLE_WITHDRAW,
-    STATUS_EMERGENCY_WITHDRAW_ONLY, ZERO_PUBKEY,
+    CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED, EVENT_AUTHORITY_SEED, LP_ESCROW_SEED,
+    LP_ESCROW_VAULT_SEED, STATUS_DISABLE_WITHDRAW, STATUS_EMERGENCY_WITHDRAW_ONLY, ZERO_PUBKEY,
 };
-use amm_math::{effective_reserves, isqrt_u256, U256};
+use amm_math::{effective_reserves, isqrt_u256, mul_div_floor_u256, Q64, U256};
 use litesvm::{types::TransactionMetadata, LiteSVM};
 use solana_account::Account;
 use solana_address::Address;
@@ -21,13 +21,15 @@ use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_collect_creator_fee_permissionless_ix, build_collect_protocol_and_fund_fees_ix,
     build_initialize_amm_config_ix, build_initialize_ix, build_swap_base_in_ix,
-    build_update_pool_status_ix, build_withdraw_ix, create_account_ix, create_ata_and_fund,
-    create_spl_account, create_spl_mint, create_t22_account, create_t22_mint_with_transfer_fee,
-    decode_events_from_meta, derive_amm_config_pda, derive_ata, derive_canonical_pool_pda,
-    derive_event_authority_pda, derive_pool_authority_pda, ix_initialize_account3,
-    ix_initialize_immutable_owner, ix_transfer_checked, read_pool_state, read_token_amount,
-    seed_spl_native_mint, seed_token_2022_native_mint, send_tx, send_tx_expect_err,
-    setup_svm_with_both_programs, ACCOUNT_IMMUTABLE_OWNER_LEN, BASE_ACCOUNT_LEN, NATIVE_MINT_ID,
+    build_update_pool_status_ix, build_withdraw_ix, build_withdraw_ix_with_extra,
+    create_account_ix, create_ata_and_fund, create_spl_account, create_spl_mint,
+    create_t22_account, create_t22_mint_with_transfer_fee, decode_events_from_meta,
+    derive_amm_config_pda, derive_ata, derive_canonical_pool_pda, derive_event_authority_pda,
+    derive_pool_authority_pda, ix_initialize_account3, ix_initialize_immutable_owner,
+    ix_transfer_checked, read_amm_config, read_pool_state, read_token_amount, seed_spl_native_mint,
+    seed_token_2022_native_mint, seed_universal_amm_program_data, send_tx, send_tx_expect_err,
+    setup_svm_with_both_programs, ACCOUNT_IMMUTABLE_OWNER_LEN,
+    ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN, BASE_ACCOUNT_LEN, NATIVE_MINT_ID, SPL_MEMO_ID,
     SPL_TOKEN_ID, SYSTEM_PROGRAM_ID, TOKEN_2022_ID, TOKEN_2022_NATIVE_MINT_ID,
 };
 
@@ -320,6 +322,7 @@ impl EscrowPoolFixture {
         set_clock_timestamp(&mut svm, 1_780_000_000);
 
         let (amm_config, _) = derive_amm_config_pda(0);
+        seed_universal_amm_program_data(&mut svm, Some(&ops_authority.pubkey()));
         let cfg_ix = build_initialize_amm_config_ix(
             &ops_authority.pubkey(),
             &amm_config,
@@ -955,6 +958,508 @@ fn transferable_fee_key_nft_claims_compounding_fees_preserving_principal() {
             ..
         })] if *amount_0_claimed == fee_0 && *amount_1_claimed == fee_1 && *recipient == new_holder.pubkey().to_bytes()
     ));
+}
+
+fn exact_both_tokens_fee(fg: u128, cp: u128, locked_lp: u64) -> u64 {
+    let delta = fg.checked_sub(cp).expect("fee growth must not underflow");
+    mul_div_floor_u256(
+        U256::from_u128(delta),
+        U256::from_u64(locked_lp),
+        U256::from_u128(Q64),
+    )
+    .expect("fee math must not overflow")
+    .as_u64()
+    .expect("fee must fit in u64")
+}
+
+#[test]
+fn claim_locked_fee_both_tokens_single_side_repeat_claim_and_principal_preservation() {
+    let mut fx = EscrowPoolFixture::new(
+        false,
+        false,
+        40_000,  // 4% swap fee
+        120_000, // 12% protocol share
+        80_000,  // 8% fund share
+        1_000,   // 0.1% creator fee
+        0,       // FeeCollectionMode::BothTokens
+        0,
+        1_000_000_000,
+        1_000_000_000,
+    );
+
+    let lock_amount = 500_000_000u64;
+    let (fee_key_mint, locker_nft_acc, lp_escrow, escrow_lp_vault, _) = fx.lock_lp_as_payer(
+        &SPL_TOKEN_ID,
+        LockLpIx::new(0, lock_amount, 0, 0, ZERO_PUBKEY),
+    );
+    let initial_escrow = read_lp_escrow_state(&fx.svm, &lp_escrow);
+    assert_eq!(initial_escrow.current_locked_lp, lock_amount);
+    assert_eq!(initial_escrow.fee_growth_checkpoint_0_x64.to_u128(), 0);
+    assert_eq!(initial_escrow.fee_growth_checkpoint_1_x64.to_u128(), 0);
+
+    let recipient_0 = create_spl_account(&mut fx.svm, &fx.payer, &fx.mint_0, &fx.payer.pubkey());
+    let recipient_1 = create_spl_account(&mut fx.svm, &fx.payer, &fx.mint_1, &fx.payer.pubkey());
+
+    // 1. Side-0-only swaps -> accrue fee_growth_global_0_x64 only.
+    for _ in 0..3 {
+        let pool = read_pool_state(&fx.svm, &fx.pool_state);
+        let ix = build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_0,
+            &fx.creator_1,
+            true,
+            &pool,
+            None,
+            SwapBaseInIx::new(pool.vault_0_amount / 2, 1, 0, 0, 0),
+        );
+        send_tx(&mut fx.svm, &fx.payer, &[], &[ix]);
+    }
+
+    let pre_pool_a = read_pool_state(&fx.svm, &fx.pool_state);
+    let fg0_a = pre_pool_a.fee_growth_global_0_x64.to_u128();
+    let fg1_a = pre_pool_a.fee_growth_global_1_x64.to_u128();
+    assert!(fg0_a > 0 && fg1_a == 0);
+    let expected_0_a = exact_both_tokens_fee(fg0_a, 0, lock_amount);
+    assert!(expected_0_a > 0);
+
+    let claim_a = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &locker_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pre_pool_a,
+        &recipient_0.pubkey(),
+        &recipient_1.pubkey(),
+        u64::MAX,
+    );
+    let meta_a = send_tx(&mut fx.svm, &fx.payer, &[], &[claim_a]);
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_0.pubkey()),
+        expected_0_a
+    );
+    assert_eq!(read_token_amount(&fx.svm, &recipient_1.pubkey()), 0);
+    assert!(matches!(
+        decode_all_events(&meta_a).as_slice(),
+        [AmmEvent::FeeClaim(FeeClaimEvent {
+            claim_kind: 0,
+            amount_0_claimed,
+            amount_1_claimed: 0,
+            lp_fee_shares_burned: 0,
+            recipient,
+            ..
+        })] if *amount_0_claimed == expected_0_a && *recipient == fx.payer.pubkey().to_bytes()
+    ));
+
+    let post_pool_a = read_pool_state(&fx.svm, &fx.pool_state);
+    assert_eq!(post_pool_a.lp_supply, pre_pool_a.lp_supply);
+    assert_eq!(
+        pre_pool_a.vault_0_amount - post_pool_a.vault_0_amount,
+        expected_0_a
+    );
+    assert_eq!(post_pool_a.vault_1_amount, pre_pool_a.vault_1_amount);
+
+    let escrow_a = read_lp_escrow_state(&fx.svm, &lp_escrow);
+    assert_eq!(escrow_a.current_locked_lp, lock_amount);
+    assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), lock_amount);
+    assert_eq!(escrow_a.claimed_fees_token_0, expected_0_a);
+    assert_eq!(escrow_a.claimed_fees_token_1, 0);
+    assert_eq!(escrow_a.fee_growth_checkpoint_0_x64.to_u128(), fg0_a);
+    assert_eq!(escrow_a.fee_growth_checkpoint_1_x64.to_u128(), 0);
+
+    // 2. Immediate repeat ClaimLockedFee MUST revert 6075 (ZeroClaimableLockedFees).
+    let repeat_ix = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &locker_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &post_pool_a,
+        &recipient_0.pubkey(),
+        &recipient_1.pubkey(),
+        u64::MAX,
+    );
+    let repeat_err = send_tx_expect_err(&mut fx.svm, &fx.payer, &[], &[repeat_ix]);
+    assert_custom_err(repeat_err, ProtocolError::ZeroClaimableLockedFees);
+    assert_eq!(read_lp_escrow_state(&fx.svm, &lp_escrow), escrow_a);
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_0.pubkey()),
+        expected_0_a
+    );
+    assert_eq!(read_token_amount(&fx.svm, &recipient_1.pubkey()), 0);
+
+    // 3. Side-1-only swaps -> claim yields token_1 only.
+    for _ in 0..3 {
+        let pool = read_pool_state(&fx.svm, &fx.pool_state);
+        let ix = build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_1,
+            &fx.creator_0,
+            false,
+            &pool,
+            None,
+            SwapBaseInIx::new(pool.vault_1_amount / 2, 1, 0, 0, 0),
+        );
+        send_tx(&mut fx.svm, &fx.payer, &[], &[ix]);
+    }
+
+    let pre_pool_c = read_pool_state(&fx.svm, &fx.pool_state);
+    let fg0_c = pre_pool_c.fee_growth_global_0_x64.to_u128();
+    let fg1_c = pre_pool_c.fee_growth_global_1_x64.to_u128();
+    assert_eq!(fg0_c, fg0_a);
+    assert!(fg1_c > 0);
+    let expected_1_c = exact_both_tokens_fee(fg1_c, 0, lock_amount);
+    assert!(expected_1_c > 0);
+
+    let claim_c = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &locker_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pre_pool_c,
+        &recipient_0.pubkey(),
+        &recipient_1.pubkey(),
+        u64::MAX,
+    );
+    let meta_c = send_tx(&mut fx.svm, &fx.payer, &[], &[claim_c]);
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_0.pubkey()),
+        expected_0_a
+    );
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_1.pubkey()),
+        expected_1_c
+    );
+    assert!(matches!(
+        decode_all_events(&meta_c).as_slice(),
+        [AmmEvent::FeeClaim(FeeClaimEvent {
+            claim_kind: 0,
+            amount_0_claimed: 0,
+            amount_1_claimed,
+            lp_fee_shares_burned: 0,
+            ..
+        })] if *amount_1_claimed == expected_1_c
+    ));
+
+    let post_pool_c = read_pool_state(&fx.svm, &fx.pool_state);
+    assert_eq!(post_pool_c.lp_supply, pre_pool_c.lp_supply);
+    assert_eq!(post_pool_c.vault_0_amount, pre_pool_c.vault_0_amount);
+    assert_eq!(
+        pre_pool_c.vault_1_amount - post_pool_c.vault_1_amount,
+        expected_1_c
+    );
+
+    let escrow_c = read_lp_escrow_state(&fx.svm, &lp_escrow);
+    assert_eq!(escrow_c.current_locked_lp, lock_amount);
+    assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), lock_amount);
+    assert_eq!(escrow_c.claimed_fees_token_0, expected_0_a);
+    assert_eq!(escrow_c.claimed_fees_token_1, expected_1_c);
+    assert_eq!(escrow_c.fee_growth_checkpoint_0_x64.to_u128(), fg0_c);
+    assert_eq!(escrow_c.fee_growth_checkpoint_1_x64.to_u128(), fg1_c);
+
+    // 4. Transfer FeeKeyNft to new_holder -> both-side swaps -> new_holder claims & principal intact.
+    let new_holder = Keypair::new();
+    fx.svm
+        .airdrop(&new_holder.pubkey(), LAMPORTS_PER_SOL)
+        .unwrap();
+    let new_holder_nft_acc = create_ata_and_fund(
+        &mut fx.svm,
+        &fx.payer,
+        &new_holder.pubkey(),
+        &fee_key_mint.pubkey(),
+        &SPL_TOKEN_ID,
+        None,
+        0,
+        0,
+    );
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[ix_transfer_checked(
+            &SPL_TOKEN_ID,
+            &locker_nft_acc,
+            &fee_key_mint.pubkey(),
+            &new_holder_nft_acc,
+            &fx.payer.pubkey(),
+            1,
+            0,
+        )],
+    );
+
+    let new_holder_0 = create_ata_and_fund(
+        &mut fx.svm,
+        &fx.payer,
+        &new_holder.pubkey(),
+        &fx.mint_0,
+        &fx.prog_0,
+        None,
+        0,
+        6,
+    );
+    let new_holder_1 = create_ata_and_fund(
+        &mut fx.svm,
+        &fx.payer,
+        &new_holder.pubkey(),
+        &fx.mint_1,
+        &fx.prog_1,
+        None,
+        0,
+        6,
+    );
+
+    let pool_sw0 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_0,
+            &fx.creator_1,
+            true,
+            &pool_sw0,
+            None,
+            SwapBaseInIx::new(pool_sw0.vault_0_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+    let pool_sw1 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_1,
+            &fx.creator_0,
+            false,
+            &pool_sw1,
+            None,
+            SwapBaseInIx::new(pool_sw1.vault_1_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+
+    let pre_pool_d = read_pool_state(&fx.svm, &fx.pool_state);
+    let fg0_d = pre_pool_d.fee_growth_global_0_x64.to_u128();
+    let fg1_d = pre_pool_d.fee_growth_global_1_x64.to_u128();
+    let expected_0_d = exact_both_tokens_fee(fg0_d, fg0_c, lock_amount);
+    let expected_1_d = exact_both_tokens_fee(fg1_d, fg1_c, lock_amount);
+    assert!(expected_0_d > 0 && expected_1_d > 0);
+
+    let claim_d = build_claim_locked_fee_ix(
+        &new_holder.pubkey(),
+        &new_holder_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pre_pool_d,
+        &new_holder_0,
+        &new_holder_1,
+        u64::MAX,
+    );
+    let meta_d = send_tx(&mut fx.svm, &fx.payer, &[&new_holder], &[claim_d]);
+    assert_eq!(read_token_amount(&fx.svm, &new_holder_0), expected_0_d);
+    assert_eq!(read_token_amount(&fx.svm, &new_holder_1), expected_1_d);
+    assert!(matches!(
+        decode_all_events(&meta_d).as_slice(),
+        [AmmEvent::FeeClaim(FeeClaimEvent {
+            claim_kind: 0,
+            amount_0_claimed,
+            amount_1_claimed,
+            lp_fee_shares_burned: 0,
+            recipient,
+            ..
+        })] if *amount_0_claimed == expected_0_d
+            && *amount_1_claimed == expected_1_d
+            && *recipient == new_holder.pubkey().to_bytes()
+    ));
+
+    let post_pool_d = read_pool_state(&fx.svm, &fx.pool_state);
+    assert_eq!(post_pool_d.lp_supply, pre_pool_d.lp_supply);
+    assert_eq!(
+        pre_pool_d.vault_0_amount - post_pool_d.vault_0_amount,
+        expected_0_d
+    );
+    assert_eq!(
+        pre_pool_d.vault_1_amount - post_pool_d.vault_1_amount,
+        expected_1_d
+    );
+
+    let escrow_d = read_lp_escrow_state(&fx.svm, &lp_escrow);
+    assert_eq!(escrow_d.current_locked_lp, lock_amount);
+    assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), lock_amount);
+    assert_eq!(escrow_d.claimed_fees_token_0, expected_0_a + expected_0_d);
+    assert_eq!(escrow_d.claimed_fees_token_1, expected_1_c + expected_1_d);
+    assert_eq!(escrow_d.fee_growth_checkpoint_0_x64.to_u128(), fg0_d);
+    assert_eq!(escrow_d.fee_growth_checkpoint_1_x64.to_u128(), fg1_d);
+}
+
+#[test]
+fn memo_transfer_support_for_withdraw_and_claim_locked_fee() {
+    let mut fx = EscrowPoolFixture::new(
+        true,
+        true,
+        40_000,
+        0,
+        0,
+        0,
+        0, // BothTokens
+        0,
+        1_000_000_000,
+        1_000_000_000,
+    );
+
+    let lock_amount = 400_000_000u64;
+    let (_fee_key_mint, nft_acc, lp_escrow, escrow_lp_vault, _) = fx.lock_lp_as_payer(
+        &TOKEN_2022_ID,
+        LockLpIx::new(0, lock_amount, 0, 0, ZERO_PUBKEY),
+    );
+
+    // Accrue fees on both sides.
+    let p0 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_0,
+            &fx.creator_1,
+            true,
+            &p0,
+            None,
+            SwapBaseInIx::new(p0.vault_0_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+    let p1 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_1,
+            &fx.creator_0,
+            false,
+            &p1,
+            None,
+            SwapBaseInIx::new(p1.vault_1_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+
+    let create_memo_t22_account = |svm: &mut LiteSVM, mint: &Address| -> Address {
+        let acc = Keypair::new();
+        // Mints in EscrowPoolFixture(true, true, ...) carry TransferFeeConfig, so Token-2022
+        // requires space for ImmutableOwner + TransferFeeAmount + MemoTransfer.
+        let len = ACCOUNT_IMMUTABLE_OWNER_TRANSFER_FEE_LEN + 5;
+        let rent = svm.get_sysvar::<Rent>().minimum_balance(len);
+        send_tx(
+            svm,
+            &fx.payer,
+            &[&acc],
+            &[
+                create_account_ix(
+                    &fx.payer.pubkey(),
+                    &acc.pubkey(),
+                    rent,
+                    len as u64,
+                    &TOKEN_2022_ID,
+                ),
+                ix_initialize_immutable_owner(&TOKEN_2022_ID, &acc.pubkey()),
+                ix_initialize_account3(&TOKEN_2022_ID, &acc.pubkey(), mint, &fx.payer.pubkey()),
+                Instruction {
+                    program_id: TOKEN_2022_ID,
+                    accounts: vec![
+                        AccountMeta::new(acc.pubkey(), false),
+                        AccountMeta::new_readonly(fx.payer.pubkey(), true),
+                    ],
+                    data: vec![30, 0], // MemoTransfer::Enable
+                },
+            ],
+        );
+        acc.pubkey()
+    };
+
+    let memo_0 = create_memo_t22_account(&mut fx.svm, &fx.mint_0);
+    let memo_1 = create_memo_t22_account(&mut fx.svm, &fx.mint_1);
+    let pool = read_pool_state(&fx.svm, &fx.pool_state);
+
+    // 1. Withdraw into MemoTransfer accounts without SPL Memo reverts Custom(36) (NoMemo),
+    //    and succeeds when trailing SPL_MEMO_ID is provided.
+    let wd_no_memo = build_withdraw_ix(
+        &fx.payer.pubkey(),
+        &fx.pool_state,
+        &memo_0,
+        &memo_1,
+        &fx.creator_lp,
+        &pool,
+        amm_abi::WithdrawIx::new(10_000_000, 1, 1, 0, 0),
+    );
+    let wd_err = send_tx_expect_err(&mut fx.svm, &fx.payer, &[], &[wd_no_memo]);
+    assert_eq!(
+        wd_err.err,
+        TransactionError::InstructionError(0, InstructionError::Custom(36))
+    );
+
+    let wd_with_memo = build_withdraw_ix_with_extra(
+        &fx.payer.pubkey(),
+        &fx.pool_state,
+        &memo_0,
+        &memo_1,
+        &fx.creator_lp,
+        &pool,
+        amm_abi::WithdrawIx::new(10_000_000, 1, 1, 0, 0),
+        &[AccountMeta::new_readonly(SPL_MEMO_ID, false)],
+    );
+    send_tx(&mut fx.svm, &fx.payer, &[], &[wd_with_memo]);
+    let after_wd_0 = read_token_amount(&fx.svm, &memo_0);
+    let after_wd_1 = read_token_amount(&fx.svm, &memo_1);
+    assert!(after_wd_0 > 0 && after_wd_1 > 0);
+
+    // 2. ClaimLockedFee into MemoTransfer accounts without SPL Memo reverts Custom(36),
+    //    and succeeds when trailing SPL_MEMO_ID is provided.
+    let pool_post_wd = read_pool_state(&fx.svm, &fx.pool_state);
+    let claim_no_memo = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pool_post_wd,
+        &memo_0,
+        &memo_1,
+        u64::MAX,
+    );
+    let claim_err = send_tx_expect_err(&mut fx.svm, &fx.payer, &[], &[claim_no_memo]);
+    assert_eq!(
+        claim_err.err,
+        TransactionError::InstructionError(0, InstructionError::Custom(36))
+    );
+
+    let mut claim_with_memo = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pool_post_wd,
+        &memo_0,
+        &memo_1,
+        u64::MAX,
+    );
+    claim_with_memo
+        .accounts
+        .push(AccountMeta::new_readonly(SPL_MEMO_ID, false));
+    send_tx(&mut fx.svm, &fx.payer, &[], &[claim_with_memo]);
+    assert!(read_token_amount(&fx.svm, &memo_0) > after_wd_0);
+    assert!(read_token_amount(&fx.svm, &memo_1) > after_wd_1);
 }
 
 // ── 4. AR-M1-003 Status Gates (ClaimLockedFee vs UnlockVestedLp) ─────────────
@@ -1809,7 +2314,26 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
         })] if *lamports_swept == expected_swept
     ));
 
-    // 7e. Shape 1 on stock spl_token-3.5.0.so reverts Custom(12) (`InvalidInstruction`).
+    // 7e. Shape 1 on legacy SPL vault with default AmmConfig (`flag == 0`) hits the pre-dispatch
+    // capability gate (`Ok(())`, zero inner instructions, zero events, vault untouched).
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[system_ix::transfer(
+            &fx.payer.pubkey(),
+            &spl_vault,
+            donation,
+        )],
+    );
+    let pre_spl_bal = read_token_amount(&fx.svm, &spl_vault);
+    let pre_spl_lamports = fx.svm.get_account(&spl_vault).unwrap().lamports;
+    let rec_pre_spl = fx
+        .svm
+        .get_account(&fx.fund_owner.pubkey())
+        .unwrap()
+        .lamports;
+
     let shape1_spl = build_collect_excess_lamports_ix(
         &fx.universal_amm_id,
         &fx.ops_authority.pubkey(),
@@ -1824,6 +2348,42 @@ fn collect_excess_lamports_shape_1_t22_spl_and_native_rejection() {
         1,
         None,
     );
+    let gate_meta = send_tx(
+        &mut fx.svm,
+        &fx.ops_authority,
+        &[],
+        std::slice::from_ref(&shape1_spl),
+    );
+    assert!(
+        gate_meta.inner_instructions[0].is_empty(),
+        "gated legacy SPL Shape 1 must emit zero inner instructions"
+    );
+    assert!(decode_all_events(&gate_meta).is_empty());
+    assert_eq!(
+        fx.svm.get_account(&spl_vault).unwrap().lamports,
+        pre_spl_lamports
+    );
+    assert_eq!(read_token_amount(&fx.svm, &spl_vault), pre_spl_bal);
+    assert_eq!(
+        fx.svm
+            .get_account(&fx.fund_owner.pubkey())
+            .unwrap()
+            .lamports,
+        rec_pre_spl
+    );
+
+    // 7f. Flip CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED on AmmConfig (simulating post-p-token
+    // governance activation): Shape 1 now passes the gate and submits opcode 38, hitting
+    // stock spl_token-3.5.0.so Custom(12) (`InvalidInstruction`).
+    {
+        let mut cfg_acc = fx.svm.get_account(&fx.amm_config).unwrap();
+        let cur = u32::from_le_bytes(cfg_acc.data[12..16].try_into().unwrap());
+        let updated = cur | (CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED << 8);
+        cfg_acc.data[12..16].copy_from_slice(&updated.to_le_bytes());
+        fx.svm.set_account(fx.amm_config, cfg_acc).unwrap();
+    }
+    assert!(read_amm_config(&fx.svm, &fx.amm_config).has_legacy_spl_ptoken_withdraw_excess());
+
     let spl_err = send_tx_expect_err(&mut fx.svm, &fx.ops_authority, &[], &[shape1_spl]);
     assert_eq!(
         spl_err.err,
@@ -1861,6 +2421,7 @@ fn setup_wsol_pool(
     set_clock_timestamp(&mut svm, 1_780_000_000);
 
     let (amm_config, _) = derive_amm_config_pda(0);
+    seed_universal_amm_program_data(&mut svm, Some(&ops_authority.pubkey()));
     let cfg_ix = build_initialize_amm_config_ix(
         &ops_authority.pubkey(),
         &amm_config,
