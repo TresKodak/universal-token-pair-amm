@@ -1,9 +1,9 @@
 //! `LockLp` (`0x07`) instruction handler (`SPEC.md` §5.8).
 
 use amm_abi::{
-    instructions::ACCOUNTS_LEN_LOCK_LP, CurveType, LockLpIx, LpEscrowState, LpLockEvent, PoolState,
-    PoolStatus, ProtocolError, U128Le, IX_LOCK_LP, LP_ESCROW_SEED, LP_ESCROW_VAULT_SEED,
-    SPL_TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, UNIVERSAL_AMM_PROGRAM_ID,
+    instructions::ACCOUNTS_LEN_LOCK_LP, CurveType, FeeCollectionMode, LockLpIx, LpEscrowState,
+    LpLockEvent, PoolState, PoolStatus, ProtocolError, U128Le, IX_LOCK_LP, LP_ESCROW_SEED,
+    LP_ESCROW_VAULT_SEED, SPL_TOKEN_2022_PROGRAM_ID, SYSTEM_PROGRAM_ID, UNIVERSAL_AMM_PROGRAM_ID,
 };
 use amm_math::effective_reserves;
 use pinocchio::{
@@ -108,6 +108,7 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     }
     let (
         curve_type,
+        fee_collection_mode,
         pool_lp_mint,
         pool_lp_decimals,
         pool_lp_supply,
@@ -143,6 +144,7 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
 
         (
             pool.curve_type,
+            pool.fee_collection_mode,
             pool.lp_mint,
             pool.lp_decimals,
             pool.lp_supply,
@@ -250,9 +252,18 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
         }
     }
 
-    let locked_sqrt_k_principal =
-        compute_locked_sqrt_k_principal(ix.lp_amount, r0, r1, pool_lp_supply)
-            .map_err(to_program_error)?;
+    let fee_mode = FeeCollectionMode::from_u8(fee_collection_mode)
+        .ok_or(to_program_error(ProtocolError::InvalidFeeRateConfiguration))?;
+    let locked_sqrt_k_principal = match fee_mode {
+        FeeCollectionMode::Compounding => {
+            compute_locked_sqrt_k_principal(ix.lp_amount, r0, r1, pool_lp_supply)
+                .map_err(to_program_error)?
+        }
+        FeeCollectionMode::BothTokens => 0,
+        FeeCollectionMode::QuoteOnlyToken0 | FeeCollectionMode::QuoteOnlyToken1 => {
+            return Err(to_program_error(ProtocolError::InvalidFeeRateConfiguration));
+        }
+    };
 
     // Determine dynamic vault size and rent floors.
     let vault_space = query_vault_account_size(lp_token_program, lp_mint)?;

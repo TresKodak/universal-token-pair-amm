@@ -187,19 +187,25 @@ pub fn compute_claimable_fee_shares(
     })
 }
 
-/// Computes accrued non-compounding (`BothTokens`) swap fees from global Q64.64
-/// fee-growth accumulators without burning principal LP shares (`SPEC.md` §5.9).
+/// Crystallizes accrued `BothTokens` swap fees on `current_locked_lp` before principal is
+/// reduced to `new_current_locked_lp`, returning
+/// `(new_pending_0, new_pending_1, new_checkpoint_0_x64, new_checkpoint_1_x64)`.
+///
+/// Advances each side's checkpoint to `fee_growth_i_x64` whenever `live_i > 0` or
+/// `new_current_locked_lp == 0` so post-unlock fee growth never accrues to `0` locked LP
+/// while tiny dust unlocks cannot discard sub-unit accumulated fee growth.
 #[inline]
-pub fn compute_claimable_both_tokens_fees(
+#[allow(clippy::too_many_arguments)]
+pub fn crystallize_both_tokens_fees(
     current_locked_lp: u64,
+    new_current_locked_lp: u64,
+    pending_0: u64,
+    pending_1: u64,
     checkpoint_0_x64: u128,
     checkpoint_1_x64: u128,
     fee_growth_0_x64: u128,
     fee_growth_1_x64: u128,
-) -> Result<ClaimLockedFeePlan, ProtocolError> {
-    if current_locked_lp == 0 {
-        return Err(ProtocolError::ZeroClaimableLockedFees);
-    }
+) -> Result<(u64, u64, u128, u128), ProtocolError> {
     let delta_0 = fee_growth_0_x64
         .checked_sub(checkpoint_0_x64)
         .ok_or(ProtocolError::FeeAccountingUnderflow)?;
@@ -207,20 +213,89 @@ pub fn compute_claimable_both_tokens_fees(
         .checked_sub(checkpoint_1_x64)
         .ok_or(ProtocolError::FeeAccountingUnderflow)?;
 
-    let locked_u256 = U256::from_u64(current_locked_lp);
-    let q64_u256 = U256::from_u128(Q64);
+    let (live_0, live_1) = if current_locked_lp > 0 {
+        let locked_u256 = U256::from_u64(current_locked_lp);
+        let q64_u256 = U256::from_u128(Q64);
+        let l0 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)
+            .map_err(math_to_proto)?
+            .as_u64()
+            .map_err(|_| ProtocolError::MathOverflow)?;
+        let l1 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)
+            .map_err(math_to_proto)?
+            .as_u64()
+            .map_err(|_| ProtocolError::MathOverflow)?;
+        (l0, l1)
+    } else {
+        (0, 0)
+    };
 
-    let gross_0_u256 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)
-        .map_err(math_to_proto)?;
-    let gross_0 = gross_0_u256
-        .as_u64()
-        .map_err(|_| ProtocolError::MathOverflow)?;
+    let new_pending_0 = pending_0
+        .checked_add(live_0)
+        .ok_or(ProtocolError::MathOverflow)?;
+    let new_pending_1 = pending_1
+        .checked_add(live_1)
+        .ok_or(ProtocolError::MathOverflow)?;
+    let new_cp0 = if live_0 > 0 || new_current_locked_lp == 0 {
+        fee_growth_0_x64
+    } else {
+        checkpoint_0_x64
+    };
+    let new_cp1 = if live_1 > 0 || new_current_locked_lp == 0 {
+        fee_growth_1_x64
+    } else {
+        checkpoint_1_x64
+    };
 
-    let gross_1_u256 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)
-        .map_err(math_to_proto)?;
-    let gross_1 = gross_1_u256
-        .as_u64()
-        .map_err(|_| ProtocolError::MathOverflow)?;
+    Ok((new_pending_0, new_pending_1, new_cp0, new_cp1))
+}
+
+/// Computes accrued non-compounding (`BothTokens`) swap fees from crystallized pending
+/// entitlements plus global Q64.64 fee-growth deltas without burning principal LP shares
+/// (`SPEC.md` §5.9).
+#[inline]
+pub fn compute_claimable_both_tokens_fees(
+    current_locked_lp: u64,
+    pending_0: u64,
+    pending_1: u64,
+    checkpoint_0_x64: u128,
+    checkpoint_1_x64: u128,
+    fee_growth_0_x64: u128,
+    fee_growth_1_x64: u128,
+) -> Result<ClaimLockedFeePlan, ProtocolError> {
+    let delta_0 = fee_growth_0_x64
+        .checked_sub(checkpoint_0_x64)
+        .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+    let delta_1 = fee_growth_1_x64
+        .checked_sub(checkpoint_1_x64)
+        .ok_or(ProtocolError::FeeAccountingUnderflow)?;
+
+    let (live_0, live_1) = if current_locked_lp > 0 {
+        let locked_u256 = U256::from_u64(current_locked_lp);
+        let q64_u256 = U256::from_u128(Q64);
+
+        let live_0_u256 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)
+            .map_err(math_to_proto)?;
+        let live_0 = live_0_u256
+            .as_u64()
+            .map_err(|_| ProtocolError::MathOverflow)?;
+
+        let live_1_u256 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)
+            .map_err(math_to_proto)?;
+        let live_1 = live_1_u256
+            .as_u64()
+            .map_err(|_| ProtocolError::MathOverflow)?;
+
+        (live_0, live_1)
+    } else {
+        (0, 0)
+    };
+
+    let gross_0 = pending_0
+        .checked_add(live_0)
+        .ok_or(ProtocolError::MathOverflow)?;
+    let gross_1 = pending_1
+        .checked_add(live_1)
+        .ok_or(ProtocolError::MathOverflow)?;
 
     if gross_0 == 0 && gross_1 == 0 {
         return Err(ProtocolError::ZeroClaimableLockedFees);
@@ -388,7 +463,7 @@ pub fn compute_unlock_vested_lp(
         .checked_sub(applied_newly_vested_units)
         .ok_or(ProtocolError::FeeAccountingUnderflow)?;
 
-    let new_locked_sqrt_k_principal = if remaining_unvested_units == 0 {
+    let new_locked_sqrt_k_principal = if !params.is_compounding || remaining_unvested_units == 0 {
         0
     } else {
         let k_next = mul_div_ceil_u256(
@@ -786,6 +861,8 @@ mod tests {
         // Single-side 0
         let side_0 = compute_claimable_both_tokens_fees(
             1_000,
+            0,
+            0,
             Q64,
             2 * Q64,
             Q64 + (Q64 / 2), // +0.5 per LP -> 500
@@ -805,6 +882,8 @@ mod tests {
         // Single-side 1
         let side_1 = compute_claimable_both_tokens_fees(
             2_500,
+            0,
+            0,
             5 * Q64,
             Q64,
             5 * Q64,
@@ -821,9 +900,11 @@ mod tests {
             }
         );
 
-        // Both sides
+        // Both sides + crystallized pending fees even after current_locked_lp == 0
         let both = compute_claimable_both_tokens_fees(
             10_000,
+            125,
+            250,
             10,
             20,
             10 + 3 * Q64 + (Q64 / 8),
@@ -831,33 +912,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(both.lp_fee_shares, 0);
-        assert_eq!(both.gross_0, 31_250);
-        assert_eq!(both.gross_1, 70_625);
+        assert_eq!(both.gross_0, 31_375);
+        assert_eq!(both.gross_1, 70_875);
         assert_eq!(both.new_current_locked_lp, 10_000);
+
+        let fully_unlocked =
+            compute_claimable_both_tokens_fees(0, 777, 888, Q64, Q64, 5 * Q64, 9 * Q64).unwrap();
+        assert_eq!(
+            fully_unlocked,
+            ClaimLockedFeePlan {
+                lp_fee_shares: 0,
+                gross_0: 777,
+                gross_1: 888,
+                new_current_locked_lp: 0,
+            }
+        );
 
         // Repeat-zero (6075)
         assert_eq!(
-            compute_claimable_both_tokens_fees(1_000, Q64, 2 * Q64, Q64, 2 * Q64),
+            compute_claimable_both_tokens_fees(1_000, 0, 0, Q64, 2 * Q64, Q64, 2 * Q64),
             Err(ProtocolError::ZeroClaimableLockedFees)
         );
         assert_eq!(
-            compute_claimable_both_tokens_fees(0, 0, 0, Q64, Q64),
+            compute_claimable_both_tokens_fees(0, 0, 0, 0, 0, Q64, Q64),
             Err(ProtocolError::ZeroClaimableLockedFees)
         );
 
         // Sub-unit dust (6075)
         assert_eq!(
-            compute_claimable_both_tokens_fees(1_000, 0, 0, (Q64 / 1_000) - 1, (Q64 / 1_000) - 1),
+            compute_claimable_both_tokens_fees(
+                1_000,
+                0,
+                0,
+                0,
+                0,
+                (Q64 / 1_000) - 1,
+                (Q64 / 1_000) - 1
+            ),
             Err(ProtocolError::ZeroClaimableLockedFees)
         );
 
         // Underflow (6024)
         assert_eq!(
-            compute_claimable_both_tokens_fees(1_000, Q64 + 1, 0, Q64, Q64),
+            compute_claimable_both_tokens_fees(1_000, 0, 0, Q64 + 1, 0, Q64, Q64),
             Err(ProtocolError::FeeAccountingUnderflow)
         );
         assert_eq!(
-            compute_claimable_both_tokens_fees(1_000, 0, Q64 + 1, Q64, Q64),
+            compute_claimable_both_tokens_fees(1_000, 0, 0, 0, Q64 + 1, Q64, Q64),
             Err(ProtocolError::FeeAccountingUnderflow)
         );
     }
@@ -874,7 +975,7 @@ mod tests {
             initial_locked_lp: 10_000,
             current_locked_lp: 10_000,
             unlocked_vested_lp: 0,
-            locked_sqrt_k_principal: 10_000,
+            locked_sqrt_k_principal: 0,
             max_unlock_lp: u64::MAX,
             reserve_0: 80_000,
             reserve_1: 80_000,
@@ -884,6 +985,191 @@ mod tests {
         assert_eq!(plan.claimable_lp, 5_000);
         assert_eq!(plan.new_current_locked_lp, 5_000);
         assert_eq!(plan.new_unlocked_vested_lp, 5_000);
-        assert_eq!(plan.new_locked_sqrt_k_principal, 5_000);
+        assert_eq!(plan.new_locked_sqrt_k_principal, 0);
+    }
+
+    #[test]
+    fn both_tokens_crystallizes_earned_fees_across_partial_and_final_unlocks_both_orders() {
+        // Phase 1: 10_000 LP locked, fg grows from (0, 0) to (+1.5, +0.25) -> earned (15_000, 2_500).
+        // Phase 2: After 40% unlock (6_000 LP left), fg grows by (+2.0, +3.0) -> earned (12_000, 18_000).
+        // Phase 3: After 100% unlock (0 LP left), fg grows further -> 0 extra fees earned.
+        let fg0_p1 = Q64 + (Q64 / 2);
+        let fg1_p1 = Q64 / 4;
+        let fg0_p2 = fg0_p1 + 2 * Q64;
+        let fg1_p2 = fg1_p1 + 3 * Q64;
+        let fg0_p3 = fg0_p2 + 10 * Q64;
+        let fg1_p3 = fg1_p2 + 10 * Q64;
+
+        // Order A: Claim -> Unlock at 40%, then Claim -> Unlock at 100%
+        let a_claim1 =
+            compute_claimable_both_tokens_fees(10_000, 0, 0, 0, 0, fg0_p1, fg1_p1).unwrap();
+        let a_unlock1 = compute_unlock_vested_lp(UnlockVestedParams {
+            lock_mode: 1,
+            is_compounding: false,
+            now: 40,
+            start_timestamp: 0,
+            cliff_timestamp: 0,
+            end_timestamp: 100,
+            initial_locked_lp: 10_000,
+            current_locked_lp: 10_000,
+            unlocked_vested_lp: 0,
+            locked_sqrt_k_principal: 0,
+            max_unlock_lp: u64::MAX,
+            reserve_0: 20_000,
+            reserve_1: 20_000,
+            lp_supply: 20_000,
+        })
+        .unwrap();
+        let a_cryst1 = crystallize_both_tokens_fees(
+            10_000,
+            a_unlock1.new_current_locked_lp,
+            0,
+            0,
+            fg0_p1,
+            fg1_p1,
+            fg0_p1,
+            fg1_p1,
+        )
+        .unwrap();
+        assert_eq!(a_cryst1, (0, 0, fg0_p1, fg1_p1));
+
+        let a_claim2 = compute_claimable_both_tokens_fees(
+            a_unlock1.new_current_locked_lp,
+            a_cryst1.0,
+            a_cryst1.1,
+            a_cryst1.2,
+            a_cryst1.3,
+            fg0_p2,
+            fg1_p2,
+        )
+        .unwrap();
+        let a_unlock2 = compute_unlock_vested_lp(UnlockVestedParams {
+            lock_mode: 1,
+            is_compounding: false,
+            now: 100,
+            start_timestamp: 0,
+            cliff_timestamp: 0,
+            end_timestamp: 100,
+            initial_locked_lp: 10_000,
+            current_locked_lp: a_unlock1.new_current_locked_lp,
+            unlocked_vested_lp: a_unlock1.new_unlocked_vested_lp,
+            locked_sqrt_k_principal: 0,
+            max_unlock_lp: u64::MAX,
+            reserve_0: 20_000,
+            reserve_1: 20_000,
+            lp_supply: 20_000,
+        })
+        .unwrap();
+        assert_eq!(a_unlock2.new_current_locked_lp, 0);
+
+        // Order B: Unlock -> Claim at 40%, then Unlock (without claiming yet!) -> post-unlock swaps -> Claim at 100%
+        let b_unlock1 = compute_unlock_vested_lp(UnlockVestedParams {
+            lock_mode: 1,
+            is_compounding: false,
+            now: 40,
+            start_timestamp: 0,
+            cliff_timestamp: 0,
+            end_timestamp: 100,
+            initial_locked_lp: 10_000,
+            current_locked_lp: 10_000,
+            unlocked_vested_lp: 0,
+            locked_sqrt_k_principal: 0,
+            max_unlock_lp: u64::MAX,
+            reserve_0: 20_000,
+            reserve_1: 20_000,
+            lp_supply: 20_000,
+        })
+        .unwrap();
+        let b_cryst1 = crystallize_both_tokens_fees(
+            10_000,
+            b_unlock1.new_current_locked_lp,
+            0,
+            0,
+            0,
+            0,
+            fg0_p1,
+            fg1_p1,
+        )
+        .unwrap();
+        let b_claim1 = compute_claimable_both_tokens_fees(
+            b_unlock1.new_current_locked_lp,
+            b_cryst1.0,
+            b_cryst1.1,
+            b_cryst1.2,
+            b_cryst1.3,
+            fg0_p1,
+            fg1_p1,
+        )
+        .unwrap();
+        assert_eq!((b_claim1.gross_0, b_claim1.gross_1), (15_000, 2_500));
+
+        let b_unlock2 = compute_unlock_vested_lp(UnlockVestedParams {
+            lock_mode: 1,
+            is_compounding: false,
+            now: 100,
+            start_timestamp: 0,
+            cliff_timestamp: 0,
+            end_timestamp: 100,
+            initial_locked_lp: 10_000,
+            current_locked_lp: b_unlock1.new_current_locked_lp,
+            unlocked_vested_lp: b_unlock1.new_unlocked_vested_lp,
+            locked_sqrt_k_principal: 0,
+            max_unlock_lp: u64::MAX,
+            reserve_0: 20_000,
+            reserve_1: 20_000,
+            lp_supply: 20_000,
+        })
+        .unwrap();
+        let b_cryst2 = crystallize_both_tokens_fees(
+            b_unlock1.new_current_locked_lp,
+            b_unlock2.new_current_locked_lp,
+            0,
+            0,
+            fg0_p1,
+            fg1_p1,
+            fg0_p2,
+            fg1_p2,
+        )
+        .unwrap();
+        assert_eq!(b_cryst2, (12_000, 18_000, fg0_p2, fg1_p2));
+
+        // Even after fg climbs to p3 while current_locked_lp == 0, only phase-2 crystallized fees are claimable.
+        let b_claim2 = compute_claimable_both_tokens_fees(
+            b_unlock2.new_current_locked_lp,
+            b_cryst2.0,
+            b_cryst2.1,
+            b_cryst2.2,
+            b_cryst2.3,
+            fg0_p3,
+            fg1_p3,
+        )
+        .unwrap();
+        assert_eq!((b_claim2.gross_0, b_claim2.gross_1), (12_000, 18_000));
+        assert_eq!(
+            (
+                a_claim1.gross_0 + a_claim2.gross_0,
+                a_claim1.gross_1 + a_claim2.gross_1,
+            ),
+            (
+                b_claim1.gross_0 + b_claim2.gross_0,
+                b_claim1.gross_1 + b_claim2.gross_1,
+            )
+        );
+        assert_eq!(
+            a_unlock1.claimable_lp + a_unlock2.claimable_lp,
+            b_unlock1.claimable_lp + b_unlock2.claimable_lp
+        );
+
+        // Once claimed (pending reset to 0, checkpoint == fg_p3), repeat claim reverts 6075.
+        assert_eq!(
+            compute_claimable_both_tokens_fees(0, 0, 0, fg0_p3, fg1_p3, fg0_p3, fg1_p3),
+            Err(ProtocolError::ZeroClaimableLockedFees)
+        );
+
+        // Dust-griefing resilience: sub-unit unlock does NOT advance checkpoint when live == 0.
+        let sub_unit_fg0 = (Q64 / 1_000) - 1;
+        let dust_cryst =
+            crystallize_both_tokens_fees(1_000, 999, 0, 0, 0, 0, sub_unit_fg0, 0).unwrap();
+        assert_eq!(dust_cryst, (0, 0, 0, 0));
     }
 }

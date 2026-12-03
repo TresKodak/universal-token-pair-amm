@@ -1300,6 +1300,500 @@ fn claim_locked_fee_both_tokens_single_side_repeat_claim_and_principal_preservat
 }
 
 #[test]
+fn both_tokens_vesting_preserves_earned_fees_across_partial_and_final_unlocks_both_orders() {
+    fn run_both_tokens_vesting_order(
+        claim_before_unlock: bool,
+        claim_during_vesting: bool,
+    ) -> (u64, u64, u64, u64) {
+        let mut fx = EscrowPoolFixture::new(
+            false,
+            false,
+            40_000,  // 4% swap fee
+            120_000, // 12% protocol
+            80_000,  // 8% fund
+            1_000,   // 0.1% creator
+            0,       // FeeCollectionMode::BothTokens
+            0,
+            1_000_000_000,
+            1_000_000_000,
+        );
+
+        let beneficiary = Keypair::new();
+        let fee_owner = Keypair::new();
+        fx.svm
+            .airdrop(&beneficiary.pubkey(), 2 * LAMPORTS_PER_SOL)
+            .unwrap();
+        fx.svm
+            .airdrop(&fee_owner.pubkey(), 2 * LAMPORTS_PER_SOL)
+            .unwrap();
+
+        let lp_mint = Address::new_from_array(read_pool_state(&fx.svm, &fx.pool_state).lp_mint);
+        let ben_lp_ata = create_ata_and_fund(
+            &mut fx.svm,
+            &fx.payer,
+            &beneficiary.pubkey(),
+            &lp_mint,
+            &SPL_TOKEN_ID,
+            None,
+            0,
+            9,
+        );
+        let fee_0_ata = create_ata_and_fund(
+            &mut fx.svm,
+            &fx.payer,
+            &fee_owner.pubkey(),
+            &fx.mint_0,
+            &fx.prog_0,
+            None,
+            0,
+            6,
+        );
+        let fee_1_ata = create_ata_and_fund(
+            &mut fx.svm,
+            &fx.payer,
+            &fee_owner.pubkey(),
+            &fx.mint_1,
+            &fx.prog_1,
+            None,
+            0,
+            6,
+        );
+
+        let lock_amount = 500_000_000u64;
+        let start = fx.svm.get_sysvar::<Clock>().unix_timestamp;
+        let cliff = start + 100;
+        let end = start + 1_000;
+        let (fee_key_mint, locker_nft_acc, lp_escrow, escrow_lp_vault, _) = fx.lock_lp_as_payer(
+            &SPL_TOKEN_ID,
+            LockLpIx::new(1, lock_amount, cliff, end, beneficiary.pubkey().to_bytes()),
+        );
+
+        // Transfer FeeKeyNft to distinct fee_owner so principal owner != fee owner.
+        let fee_nft_ata = create_ata_and_fund(
+            &mut fx.svm,
+            &fx.payer,
+            &fee_owner.pubkey(),
+            &fee_key_mint.pubkey(),
+            &SPL_TOKEN_ID,
+            None,
+            0,
+            0,
+        );
+        send_tx(
+            &mut fx.svm,
+            &fx.payer,
+            &[],
+            &[ix_transfer_checked(
+                &SPL_TOKEN_ID,
+                &locker_nft_acc,
+                &fee_key_mint.pubkey(),
+                &fee_nft_ata,
+                &fx.payer.pubkey(),
+                1,
+                0,
+            )],
+        );
+
+        let accrue_both_sides = |fx: &mut EscrowPoolFixture| {
+            let p0 = read_pool_state(&fx.svm, &fx.pool_state);
+            send_tx(
+                &mut fx.svm,
+                &fx.payer,
+                &[],
+                &[build_swap_base_in_ix(
+                    &fx.payer.pubkey(),
+                    &fx.pool_state,
+                    &fx.creator_0,
+                    &fx.creator_1,
+                    true,
+                    &p0,
+                    None,
+                    SwapBaseInIx::new(500_000_000, 1, 0, 0, 0),
+                )],
+            );
+            let p1 = read_pool_state(&fx.svm, &fx.pool_state);
+            send_tx(
+                &mut fx.svm,
+                &fx.payer,
+                &[],
+                &[build_swap_base_in_ix(
+                    &fx.payer.pubkey(),
+                    &fx.pool_state,
+                    &fx.creator_1,
+                    &fx.creator_0,
+                    false,
+                    &p1,
+                    None,
+                    SwapBaseInIx::new(500_000_000, 1, 0, 0, 0),
+                )],
+            );
+        };
+
+        let do_claim = |fx: &mut EscrowPoolFixture| {
+            let pool = read_pool_state(&fx.svm, &fx.pool_state);
+            let ix = build_claim_locked_fee_ix(
+                &fee_owner.pubkey(),
+                &fee_nft_ata,
+                &fx.pool_state,
+                &lp_escrow,
+                &escrow_lp_vault,
+                &pool,
+                &fee_0_ata,
+                &fee_1_ata,
+                u64::MAX,
+            );
+            send_tx(&mut fx.svm, &fx.payer, &[&fee_owner], &[ix]);
+        };
+
+        let do_unlock = |fx: &mut EscrowPoolFixture| {
+            let ix = build_unlock_vested_lp_ix(
+                &beneficiary.pubkey(),
+                &fx.pool_state,
+                &lp_escrow,
+                &escrow_lp_vault,
+                &ben_lp_ata,
+                &lp_mint,
+                u64::MAX,
+            );
+            send_tx(&mut fx.svm, &fx.payer, &[&beneficiary], &[ix]);
+        };
+
+        // Phase 1 swaps while 100% locked.
+        accrue_both_sides(&mut fx);
+
+        // Advance to 50% vesting (t = start + 500 -> unlock 250_000_000 LP).
+        set_clock_timestamp(&mut fx.svm, start + 500);
+        if claim_during_vesting {
+            if claim_before_unlock {
+                do_claim(&mut fx);
+                do_unlock(&mut fx);
+            } else {
+                do_unlock(&mut fx);
+                // Unlock crystallized phase-1 fees before reducing current_locked_lp.
+                let after_unlock = read_lp_escrow_state(&fx.svm, &lp_escrow);
+                let (p0, p1) = after_unlock.pending_both_tokens_fees();
+                assert!(p0 > 0 && p1 > 0);
+                do_claim(&mut fx);
+            }
+        } else {
+            do_unlock(&mut fx);
+        }
+
+        let mid_ben_lp = read_token_amount(&fx.svm, &ben_lp_ata);
+        assert_eq!(mid_ben_lp, lock_amount / 2);
+        assert_eq!(
+            read_lp_escrow_state(&fx.svm, &lp_escrow).current_locked_lp,
+            lock_amount / 2
+        );
+
+        // Phase 2 swaps while remaining 50% is locked.
+        accrue_both_sides(&mut fx);
+
+        // Advance past full vesting (t = end + 10).
+        set_clock_timestamp(&mut fx.svm, end + 10);
+        if claim_during_vesting {
+            if claim_before_unlock {
+                do_claim(&mut fx);
+                do_unlock(&mut fx);
+                // Run extra post-unlock swaps: current_locked_lp == 0 MUST NOT accrue further fees.
+                accrue_both_sides(&mut fx);
+                let repeat_pool = read_pool_state(&fx.svm, &fx.pool_state);
+                let repeat_ix = build_claim_locked_fee_ix(
+                    &fee_owner.pubkey(),
+                    &fee_nft_ata,
+                    &fx.pool_state,
+                    &lp_escrow,
+                    &escrow_lp_vault,
+                    &repeat_pool,
+                    &fee_0_ata,
+                    &fee_1_ata,
+                    u64::MAX,
+                );
+                let err = send_tx_expect_err(&mut fx.svm, &fx.payer, &[&fee_owner], &[repeat_ix]);
+                assert_custom_err(err, ProtocolError::ZeroClaimableLockedFees);
+            } else {
+                do_unlock(&mut fx);
+                let after_final = read_lp_escrow_state(&fx.svm, &lp_escrow);
+                assert_eq!(after_final.current_locked_lp, 0);
+                assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), 0);
+                // Post-unlock swaps MUST NOT add to crystallized entitlement after current_locked_lp == 0.
+                accrue_both_sides(&mut fx);
+                do_claim(&mut fx);
+            }
+        } else {
+            do_unlock(&mut fx);
+            assert_eq!(
+                read_lp_escrow_state(&fx.svm, &lp_escrow).current_locked_lp,
+                0
+            );
+            accrue_both_sides(&mut fx);
+            do_claim(&mut fx);
+        }
+
+        // Immediate post-claim repeat MUST revert 6075 and escrow vault stays empty.
+        let post_pool = read_pool_state(&fx.svm, &fx.pool_state);
+        let repeat_ix = build_claim_locked_fee_ix(
+            &fee_owner.pubkey(),
+            &fee_nft_ata,
+            &fx.pool_state,
+            &lp_escrow,
+            &escrow_lp_vault,
+            &post_pool,
+            &fee_0_ata,
+            &fee_1_ata,
+            u64::MAX,
+        );
+        let err = send_tx_expect_err(&mut fx.svm, &fx.payer, &[&fee_owner], &[repeat_ix]);
+        assert_custom_err(err, ProtocolError::ZeroClaimableLockedFees);
+
+        let final_escrow = read_lp_escrow_state(&fx.svm, &lp_escrow);
+        assert_eq!(final_escrow.current_locked_lp, 0);
+        assert_eq!(final_escrow.pending_both_tokens_fees(), (0, 0));
+
+        (
+            mid_ben_lp,
+            read_token_amount(&fx.svm, &ben_lp_ata),
+            read_token_amount(&fx.svm, &fee_0_ata),
+            read_token_amount(&fx.svm, &fee_1_ata),
+        )
+    }
+
+    let order_a = run_both_tokens_vesting_order(true, true);
+    let order_b = run_both_tokens_vesting_order(false, true);
+    let delayed_b = run_both_tokens_vesting_order(false, false);
+
+    assert_eq!(order_a.0, 250_000_000);
+    assert_eq!(order_a.1, 500_000_000);
+    assert_eq!(order_b.0, 250_000_000);
+    assert_eq!(order_b.1, 500_000_000);
+    assert_eq!(delayed_b.0, 250_000_000);
+    assert_eq!(delayed_b.1, 500_000_000);
+
+    assert!(order_a.2 > 0 && order_a.3 > 0);
+    assert!(
+        order_a.2.abs_diff(order_b.2) <= 1 && order_a.3.abs_diff(order_b.3) <= 1,
+        "Claim->Unlock vs Unlock->Claim fees must match within 1 unit: {:?} vs {:?}",
+        (order_a.2, order_a.3),
+        (order_b.2, order_b.3)
+    );
+    assert!(
+        order_a.2.abs_diff(delayed_b.2) <= 1 && order_a.3.abs_diff(delayed_b.3) <= 1,
+        "Claim->Unlock vs delayed post-unlock Claim fees must match within 1 unit: {:?} vs {:?}",
+        (order_a.2, order_a.3),
+        (delayed_b.2, delayed_b.3)
+    );
+}
+
+#[test]
+fn claim_locked_fee_both_tokens_succeeds_with_surplus_lp_in_escrow_vault() {
+    let mut fx = EscrowPoolFixture::new(
+        false,
+        false,
+        40_000,  // 4% swap fee
+        120_000, // 12% protocol
+        80_000,  // 8% fund
+        1_000,   // 0.1% creator
+        0,       // FeeCollectionMode::BothTokens
+        0,
+        1_000_000_000,
+        1_000_000_000,
+    );
+
+    let beneficiary = Keypair::new();
+    fx.svm
+        .airdrop(&beneficiary.pubkey(), 2 * LAMPORTS_PER_SOL)
+        .unwrap();
+    let pool_init = read_pool_state(&fx.svm, &fx.pool_state);
+    let lp_mint = Address::new_from_array(pool_init.lp_mint);
+    let ben_lp_ata = create_ata_and_fund(
+        &mut fx.svm,
+        &fx.payer,
+        &beneficiary.pubkey(),
+        &lp_mint,
+        &SPL_TOKEN_ID,
+        None,
+        0,
+        9,
+    );
+
+    let lock_amount = 400_000_000u64;
+    let surplus_lp = 75_000_000u64;
+    let start = fx.svm.get_sysvar::<Clock>().unix_timestamp;
+    let (_fee_mint, locker_nft_acc, lp_escrow, escrow_lp_vault, _) = fx.lock_lp_as_payer(
+        &SPL_TOKEN_ID,
+        LockLpIx::new(
+            1,
+            lock_amount,
+            start + 100,
+            start + 1_000,
+            beneficiary.pubkey().to_bytes(),
+        ),
+    );
+
+    // Directly transfer pre-existing surplus LP tokens into escrow_lp_vault.
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[ix_transfer_checked(
+            &SPL_TOKEN_ID,
+            &fx.creator_lp,
+            &lp_mint,
+            &escrow_lp_vault,
+            &fx.payer.pubkey(),
+            surplus_lp,
+            pool_init.lp_decimals,
+        )],
+    );
+    assert_eq!(
+        read_token_amount(&fx.svm, &escrow_lp_vault),
+        lock_amount + surplus_lp
+    );
+
+    // Accrue both-side swap fees.
+    let p0 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_0,
+            &fx.creator_1,
+            true,
+            &p0,
+            None,
+            SwapBaseInIx::new(p0.vault_0_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+    let p1 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_1,
+            &fx.creator_0,
+            false,
+            &p1,
+            None,
+            SwapBaseInIx::new(p1.vault_1_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+
+    let pre_pool = read_pool_state(&fx.svm, &fx.pool_state);
+    let fg0 = pre_pool.fee_growth_global_0_x64.to_u128();
+    let fg1 = pre_pool.fee_growth_global_1_x64.to_u128();
+    let expected_0 = exact_both_tokens_fee(fg0, 0, lock_amount);
+    let expected_1 = exact_both_tokens_fee(fg1, 0, lock_amount);
+    assert!(expected_0 > 0 && expected_1 > 0);
+
+    let recipient_0 = create_spl_account(&mut fx.svm, &fx.payer, &fx.mint_0, &fx.payer.pubkey());
+    let recipient_1 = create_spl_account(&mut fx.svm, &fx.payer, &fx.mint_1, &fx.payer.pubkey());
+
+    // ClaimLockedFee MUST succeed even with surplus LP units in escrow_lp_vault,
+    // leaving tracked current_locked_lp and surplus completely intact while paying exact fees.
+    let claim_ix = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &locker_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &pre_pool,
+        &recipient_0.pubkey(),
+        &recipient_1.pubkey(),
+        u64::MAX,
+    );
+    let meta = send_tx(&mut fx.svm, &fx.payer, &[], &[claim_ix]);
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_0.pubkey()),
+        expected_0
+    );
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_1.pubkey()),
+        expected_1
+    );
+    assert!(matches!(
+        decode_all_events(&meta).as_slice(),
+        [AmmEvent::FeeClaim(FeeClaimEvent {
+            claim_kind: 0,
+            amount_0_claimed,
+            amount_1_claimed,
+            lp_fee_shares_burned: 0,
+            ..
+        })] if *amount_0_claimed == expected_0 && *amount_1_claimed == expected_1
+    ));
+
+    let post_escrow = read_lp_escrow_state(&fx.svm, &lp_escrow);
+    assert_eq!(post_escrow.current_locked_lp, lock_amount);
+    assert_eq!(
+        read_token_amount(&fx.svm, &escrow_lp_vault),
+        lock_amount + surplus_lp
+    );
+
+    // Partial unlock + post-unlock swaps + final unlock + claim with surplus still intact.
+    let p_mid_0 = read_pool_state(&fx.svm, &fx.pool_state);
+    send_tx(
+        &mut fx.svm,
+        &fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &fx.payer.pubkey(),
+            &fx.pool_state,
+            &fx.creator_0,
+            &fx.creator_1,
+            true,
+            &p_mid_0,
+            None,
+            SwapBaseInIx::new(p_mid_0.vault_0_amount / 2, 1, 0, 0, 0),
+        )],
+    );
+    let pre_unlock_pool = read_pool_state(&fx.svm, &fx.pool_state);
+    let expected_mid_0 = exact_both_tokens_fee(
+        pre_unlock_pool.fee_growth_global_0_x64.to_u128(),
+        fg0,
+        lock_amount,
+    );
+    assert!(expected_mid_0 > 0);
+
+    set_clock_timestamp(&mut fx.svm, start + 1_000);
+    let unlock_ix = build_unlock_vested_lp_ix(
+        &beneficiary.pubkey(),
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &ben_lp_ata,
+        &lp_mint,
+        u64::MAX,
+    );
+    send_tx(&mut fx.svm, &fx.payer, &[&beneficiary], &[unlock_ix]);
+    assert_eq!(read_token_amount(&fx.svm, &ben_lp_ata), lock_amount);
+    assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), surplus_lp);
+
+    let post_unlock_pool = read_pool_state(&fx.svm, &fx.pool_state);
+    let claim_after_unlock = build_claim_locked_fee_ix(
+        &fx.payer.pubkey(),
+        &locker_nft_acc,
+        &fx.pool_state,
+        &lp_escrow,
+        &escrow_lp_vault,
+        &post_unlock_pool,
+        &recipient_0.pubkey(),
+        &recipient_1.pubkey(),
+        u64::MAX,
+    );
+    send_tx(&mut fx.svm, &fx.payer, &[], &[claim_after_unlock]);
+    assert_eq!(
+        read_token_amount(&fx.svm, &recipient_0.pubkey()),
+        expected_0 + expected_mid_0
+    );
+    assert_eq!(read_token_amount(&fx.svm, &escrow_lp_vault), surplus_lp);
+}
+
+#[test]
 fn memo_transfer_support_for_withdraw_and_claim_locked_fee() {
     let mut fx = EscrowPoolFixture::new(
         true,

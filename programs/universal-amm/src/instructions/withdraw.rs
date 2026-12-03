@@ -290,7 +290,14 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     verify_event_accounts(event_authority, universal_amm_program)?;
 
     // Verify `lp_escrow` PDA `[b"lp_escrow", pool_state, fee_key_mint]` under `LP_ESCROW_PROGRAM_ID`.
-    let (fee_key_mint, escrow_locked_lp, escrow_cp0, escrow_cp1) = {
+    let (
+        fee_key_mint,
+        escrow_locked_lp,
+        escrow_pending_0,
+        escrow_pending_1,
+        escrow_cp0,
+        escrow_cp1,
+    ) = {
         let escrow_data = lp_escrow.try_borrow_data()?;
         let escrow = LpEscrowState::from_bytes(&escrow_data)?;
         if &escrow.pool_state != pool_state.key()
@@ -312,9 +319,12 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         if lp_escrow.key() != &expected_escrow {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
+        let (pending_0, pending_1) = escrow.pending_both_tokens_fees();
         (
             escrow.fee_key_mint,
             escrow.current_locked_lp,
+            pending_0,
+            pending_1,
             escrow.fee_growth_checkpoint_0_x64.to_u128(),
             escrow.fee_growth_checkpoint_1_x64.to_u128(),
         )
@@ -387,9 +397,6 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
                     return Err(ProtocolError::InvalidInstructionDiscriminant.into());
                 }
                 status.check_claim_locked_fee_with_mode(false)?;
-                if escrow_locked_lp == 0 {
-                    return Err(ProtocolError::ZeroClaimableLockedFees.into());
-                }
 
                 let delta_0 = pool
                     .fee_growth_global_0_x64
@@ -402,12 +409,24 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
                     .checked_sub(escrow_cp1)
                     .ok_or(ProtocolError::FeeAccountingUnderflow)?;
 
-                let locked_u256 = U256::from_u64(escrow_locked_lp);
-                let q64_u256 = U256::from_u128(Q64);
-                let gross_0 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)?
-                    .as_u64()?;
-                let gross_1 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)?
-                    .as_u64()?;
+                let (live_0, live_1) = if escrow_locked_lp > 0 {
+                    let locked_u256 = U256::from_u64(escrow_locked_lp);
+                    let q64_u256 = U256::from_u128(Q64);
+                    let l0 = mul_div_floor_u256(U256::from_u128(delta_0), locked_u256, q64_u256)?
+                        .as_u64()?;
+                    let l1 = mul_div_floor_u256(U256::from_u128(delta_1), locked_u256, q64_u256)?
+                        .as_u64()?;
+                    (l0, l1)
+                } else {
+                    (0, 0)
+                };
+
+                let gross_0 = escrow_pending_0
+                    .checked_add(live_0)
+                    .ok_or(ProtocolError::MathOverflow)?;
+                let gross_1 = escrow_pending_1
+                    .checked_add(live_1)
+                    .ok_or(ProtocolError::MathOverflow)?;
 
                 if gross_0 == 0 && gross_1 == 0 {
                     return Err(ProtocolError::ZeroClaimableLockedFees.into());

@@ -912,6 +912,21 @@ impl LpEscrowState {
         // SAFETY: `LpEscrowState` is `256` B `#[repr(C)]` with 0 implicit padding bytes.
         unsafe { struct_as_bytes(self) }
     }
+
+    /// Reads `(pending_fees_token_0, pending_fees_token_1)` packed inside
+    /// `locked_sqrt_k_principal` `[lo, hi]` for non-compounding (`BothTokens`) escrows.
+    #[inline]
+    pub const fn pending_both_tokens_fees(&self) -> (u64, u64) {
+        let [p0, p1] = self.locked_sqrt_k_principal.to_words();
+        (p0, p1)
+    }
+
+    /// Stores `(pending_fees_token_0, pending_fees_token_1)` inside
+    /// `locked_sqrt_k_principal` `[lo, hi]` for non-compounding (`BothTokens`) escrows.
+    #[inline]
+    pub fn set_pending_both_tokens_fees(&mut self, pending_0: u64, pending_1: u64) {
+        self.locked_sqrt_k_principal = U128Le([pending_0.to_le(), pending_1.to_le()]);
+    }
 }
 
 // ── 3.1 `SupportMintBadge` (`128` Bytes Exact, `TOKEN_2022_MATRIX.md` §3.1) ──

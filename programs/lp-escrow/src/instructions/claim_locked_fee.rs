@@ -86,7 +86,16 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
     }
 
     // Read LpEscrowState and verify PDA derivation & bindings.
-    let (fee_key_mint, escrow_bump, current_locked_lp, locked_sqrt_k_principal, cp0, cp1) = {
+    let (
+        fee_key_mint,
+        escrow_bump,
+        current_locked_lp,
+        locked_sqrt_k_principal,
+        pending_0,
+        pending_1,
+        cp0,
+        cp1,
+    ) = {
         let escrow_data = lp_escrow.try_borrow_data()?;
         let escrow = LpEscrowState::from_bytes(&escrow_data).map_err(map_abi_error)?;
         if &escrow.pool_state != pool_state.key()
@@ -107,11 +116,14 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         if &derived != lp_escrow.key() {
             return Err(to_program_error(ProtocolError::InvalidPdaDerivation));
         }
+        let (pending_0, pending_1) = escrow.pending_both_tokens_fees();
         (
             escrow.fee_key_mint,
             escrow.bump,
             escrow.current_locked_lp,
             escrow.locked_sqrt_k_principal.to_u128(),
+            pending_0,
+            pending_1,
             escrow.fee_growth_checkpoint_0_x64.to_u128(),
             escrow.fee_growth_checkpoint_1_x64.to_u128(),
         )
@@ -188,6 +200,11 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         )
     };
 
+    let pre_vault_lp = read_token_account_amount(escrow_lp_vault)?;
+    if pre_vault_lp < current_locked_lp {
+        return Err(to_program_error(ProtocolError::VaultSolvencyViolation));
+    }
+
     match mode {
         FeeCollectionMode::Compounding => {
             let plan = compute_claimable_fee_shares(
@@ -231,6 +248,12 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
             )?;
 
             let post_vault_lp = read_token_account_amount(escrow_lp_vault)?;
+            let burned_vault_lp = pre_vault_lp
+                .checked_sub(post_vault_lp)
+                .ok_or(to_program_error(ProtocolError::InvariantViolation))?;
+            if burned_vault_lp != plan.lp_fee_shares {
+                return Err(to_program_error(ProtocolError::InvariantViolation));
+            }
             if post_vault_lp < plan.new_current_locked_lp {
                 return Err(to_program_error(ProtocolError::VaultSolvencyViolation));
             }
@@ -238,6 +261,8 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         FeeCollectionMode::BothTokens => {
             let plan = compute_claimable_both_tokens_fees(
                 current_locked_lp,
+                pending_0,
+                pending_1,
                 cp0,
                 cp1,
                 fg0.to_u128(),
@@ -245,7 +270,7 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
             )
             .map_err(to_program_error)?;
 
-            // Do NOT overwrite checkpoints before CPI: universal-amm reads pre-claim checkpoints.
+            // Do NOT overwrite checkpoints or pending balances before CPI: universal-amm reads pre-claim state.
             invoke_universal_amm_claim_locked_fee(
                 &accounts[..cpi_count],
                 pool_state.key(),
@@ -257,8 +282,11 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
             )?;
 
             let post_vault_lp = read_token_account_amount(escrow_lp_vault)?;
-            if post_vault_lp != current_locked_lp {
+            if post_vault_lp != pre_vault_lp {
                 return Err(to_program_error(ProtocolError::InvariantViolation));
+            }
+            if post_vault_lp < current_locked_lp {
+                return Err(to_program_error(ProtocolError::VaultSolvencyViolation));
             }
 
             let (post_v0, post_v1, post_lp_supply) = {
@@ -295,6 +323,7 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
                     .claimed_fees_token_1
                     .checked_add(plan.gross_1)
                     .ok_or(to_program_error(ProtocolError::MathOverflow))?;
+                escrow.set_pending_both_tokens_fees(0, 0);
                 escrow.fee_growth_checkpoint_0_x64 = fg0;
                 escrow.fee_growth_checkpoint_1_x64 = fg1;
             }
