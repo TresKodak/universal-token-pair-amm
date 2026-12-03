@@ -1,8 +1,8 @@
 use amm_abi::{
     AmmEvent, CollectProtocolAndFundFeesIx, DepositIx, InitializeAmmConfigIx, InitializeIx,
     PoolState, ProtocolError, SwapBaseInIx, SwapBaseOutIx, WithdrawIx, EVENT_IX_TAG_LE,
-    MINIMUM_LIQUIDITY, STATUS_DISABLE_WITHDRAW, STATUS_EMERGENCY_WITHDRAW_ONLY,
-    SWAP_EVENT_DISCRIMINATOR,
+    MINIMUM_LIQUIDITY, STATUS_DISABLE_DEPOSIT, STATUS_DISABLE_SWAP, STATUS_DISABLE_WITHDRAW,
+    STATUS_EMERGENCY_WITHDRAW_ONLY, SWAP_EVENT_DISCRIMINATOR,
 };
 use amm_math::{
     effective_reserves, swap_base_input, swap_base_input_with_transfer_fees, swap_base_output,
@@ -22,14 +22,18 @@ use solana_transaction_error::TransactionError;
 use universal_amm_litesvm_tests::{
     build_cleanup_unactivated_pool_ix, build_collect_creator_fee_permissionless_ix,
     build_collect_protocol_and_fund_fees_ix, build_deposit_ix, build_initialize_amm_config_ix,
-    build_initialize_ix, build_initialize_ix_with_extra, build_swap_base_in_ix,
-    build_swap_base_out_ix, build_update_pool_status_ix, build_withdraw_ix, create_account_ix,
-    create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee,
+    build_initialize_amm_config_ix_with_proof, build_initialize_ix,
+    build_initialize_ix_with_extra, build_swap_base_in_ix, build_swap_base_out_ix,
+    build_update_pool_status_ix, build_update_pool_status_ix_with_program_data, build_withdraw_ix,
+    create_account_ix, create_ata_and_fund, create_spl_mint, create_t22_mint_with_transfer_fee,
     decode_events_from_meta, derive_amm_config_pda, derive_ata, derive_canonical_pool_pda,
-    derive_event_authority_pda, derive_lp_mint_pda, derive_pool_authority_pda, derive_vault_pda,
-    ix_initialize_mint2, ix_transfer_checked, read_extended_pool_state, read_mint_supply,
-    read_pool_state, read_token_amount, send_tx, send_tx_expect_err, setup_svm_with_universal_amm,
-    sort_mint_pair, BASE_ACCOUNT_LEN, BASE_MINT_LEN, SPL_TOKEN_ID, TOKEN_2022_ID,
+    derive_event_authority_pda, derive_lp_mint_pda, derive_pool_authority_pda,
+    derive_universal_amm_program_data_pda, derive_vault_pda, ix_initialize_mint2,
+    ix_transfer_checked, read_amm_config, read_extended_pool_state, read_mint_supply,
+    read_pool_state, read_token_amount, seed_universal_amm_program_data, send_tx,
+    send_tx_expect_err, setup_svm_with_universal_amm, sort_mint_pair, BASE_ACCOUNT_LEN,
+    BASE_MINT_LEN, BPF_LOADER_UPGRADEABLE_ID, SPL_MEMO_ID, SPL_TOKEN_ID, SYSTEM_PROGRAM_ID,
+    TOKEN_2022_ID,
 };
 
 fn assert_custom_err(err: litesvm::types::FailedTransactionMetadata, expected: ProtocolError) {
@@ -56,9 +60,12 @@ fn assert_custom_err(err: litesvm::types::FailedTransactionMetadata, expected: P
 struct PoolFixture {
     svm: LiteSVM,
     payer: Keypair,
+    upgrade_authority: Keypair,
     ops_authority: Keypair,
+    emergency_pause_authority: Keypair,
     protocol_owner: Keypair,
     fund_owner: Keypair,
+    program_data: Address,
     amm_config: Address,
     mint_0: Address,
     mint_1: Address,
@@ -87,23 +94,33 @@ impl PoolFixture {
     ) -> Self {
         let (mut svm, _) = setup_svm_with_universal_amm();
         let payer = Keypair::new();
+        let upgrade_authority = Keypair::new();
         let ops_authority = Keypair::new();
+        let emergency_pause_authority = Keypair::new();
         let protocol_owner = Keypair::new();
         let fund_owner = Keypair::new();
         svm.airdrop(&payer.pubkey(), 20 * LAMPORTS_PER_SOL).unwrap();
+        svm.airdrop(&upgrade_authority.pubkey(), 5 * LAMPORTS_PER_SOL)
+            .unwrap();
         svm.airdrop(&ops_authority.pubkey(), 5 * LAMPORTS_PER_SOL)
             .unwrap();
+        svm.airdrop(&emergency_pause_authority.pubkey(), 5 * LAMPORTS_PER_SOL)
+            .unwrap();
 
+        let program_data =
+            seed_universal_amm_program_data(&mut svm, Some(&upgrade_authority.pubkey()));
         let (amm_config, _) = derive_amm_config_pda(0);
-        let cfg_ix = build_initialize_amm_config_ix(
+        let cfg_ix = build_initialize_amm_config_ix_with_proof(
+            &upgrade_authority.pubkey(),
             &ops_authority.pubkey(),
+            &program_data,
             &amm_config,
             &protocol_owner.pubkey(),
             &fund_owner.pubkey(),
-            &ops_authority.pubkey(),
+            &emergency_pause_authority.pubkey(),
             InitializeAmmConfigIx::new(0, 0, 2_500, 120_000, 80_000, 1_000, 200_000, 1, 0),
         );
-        send_tx(&mut svm, &ops_authority, &[], &[cfg_ix]);
+        send_tx(&mut svm, &upgrade_authority, &[], &[cfg_ix]);
 
         let (m0_kp, p0, d0, m1_kp, p1, d1) = loop {
             let ka = if is_t22_0 {
@@ -226,9 +243,12 @@ impl PoolFixture {
         Self {
             svm,
             payer,
+            upgrade_authority,
             ops_authority,
+            emergency_pause_authority,
             protocol_owner,
             fund_owner,
+            program_data,
             amm_config,
             mint_0: m0_kp.pubkey(),
             mint_1: m1_kp.pubkey(),
@@ -675,9 +695,25 @@ fn cleanup_unactivated_pool_and_canonical_lp_mint_reuse_ar_m1_005() {
         &f.payer.pubkey(),
         &uninit_state,
     );
-    send_tx(&mut f.svm, &stranger, &[], &[cleanup_ok]);
+    let cleanup_meta = send_tx(&mut f.svm, &stranger, &[], &[cleanup_ok]);
     let creator_lamports_after = f.svm.get_account(&f.payer.pubkey()).unwrap().lamports;
     assert!(creator_lamports_after > creator_lamports_before);
+    let cleanup_events = decode_events_from_meta(&cleanup_meta);
+    assert_eq!(cleanup_events.len(), 1);
+    match cleanup_events[0] {
+        AmmEvent::PoolCleanedUp(ev) => {
+            assert_eq!(ev.pool_state, pool_pda.to_bytes());
+            assert_eq!(ev.pool_creator, f.payer.pubkey().to_bytes());
+            assert_eq!(ev.caller, stranger.pubkey().to_bytes());
+            assert_eq!(
+                ev.lamports_returned,
+                creator_lamports_after - creator_lamports_before
+            );
+            assert_eq!(ev.timestamp, clk.unix_timestamp);
+            assert_eq!(ev.slot, clk.slot);
+        }
+        other => panic!("expected PoolCleanedUpEvent, got {other:?}"),
+    }
     assert!(f
         .svm
         .get_account(&pool_pda)
@@ -1512,6 +1548,7 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
 
         let payer = Keypair::new();
         svm.airdrop(&payer.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
+        seed_universal_amm_program_data(&mut svm, Some(&payer.pubkey()));
         let (amm_config, _) = derive_amm_config_pda(0);
         send_tx(
             &mut svm,
@@ -1716,4 +1753,702 @@ fn simd_0437_step2_and_step5_dynamic_rent_budgets() {
         assert_eq!(t22_twap_total, exact_t22_twap);
         eprintln!("[RENT-CPMM] {label}: SPL_lean={spl_total}, T22_lean={t22_lean_total}, T22_twap={t22_twap_total}");
     }
+}
+
+#[test]
+fn universal_amm_program_data_pda_matches_precomputed_constant() {
+    let (pda, _) = derive_universal_amm_program_data_pda();
+    assert_eq!(
+        pda.to_bytes(),
+        universal_amm::instructions::admin::UNIVERSAL_AMM_PROGRAM_DATA_PDA
+    );
+}
+
+#[test]
+fn initialize_amm_config_governance_binding_and_self_cpi_events() {
+    let (mut svm, _) = setup_svm_with_universal_amm();
+    let upgrade_authority = Keypair::new();
+    let ops_authority = Keypair::new();
+    let emergency_pause_authority = Keypair::new();
+    let protocol_owner = Keypair::new();
+    let fund_owner = Keypair::new();
+    let stranger = Keypair::new();
+    for kp in [&upgrade_authority, &ops_authority, &stranger] {
+        svm.airdrop(&kp.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
+    }
+
+    let (program_data_pda, _) = derive_universal_amm_program_data_pda();
+    let (cfg0, _) = derive_amm_config_pda(0);
+    let args0 = InitializeAmmConfigIx::new(0, 0, 2_500, 120_000, 80_000, 1_000, 200_000, 1, 0);
+
+    // 1. Forged ProgramData PDA (random account) -> 6003 InvalidPdaDerivation
+    let fake_pda = Keypair::new().pubkey();
+    let bad_pda_ix = build_initialize_amm_config_ix_with_proof(
+        &upgrade_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &fake_pda,
+        &cfg0,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args0,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &upgrade_authority, &[], &[bad_pda_ix]),
+        ProtocolError::InvalidPdaDerivation,
+    );
+
+    // 2. Forged ProgramData owner (SystemProgram instead of BPFLoaderUpgradeable) -> 6002 InvalidAccountOwner
+    svm.set_account(
+        program_data_pda,
+        Account {
+            lamports: svm.get_sysvar::<Rent>().minimum_balance(45),
+            data: vec![0u8; 45],
+            owner: SYSTEM_PROGRAM_ID,
+            executable: false,
+            rent_epoch: 0,
+        },
+    )
+    .unwrap();
+    let bad_owner_ix = build_initialize_amm_config_ix_with_proof(
+        &upgrade_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &program_data_pda,
+        &cfg0,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args0,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &upgrade_authority, &[], &[bad_owner_ix]),
+        ProtocolError::InvalidAccountOwner,
+    );
+
+    // 3. Immutable ProgramData (upgrade_authority = None) -> 6010 UnauthorizedAuthority
+    seed_universal_amm_program_data(&mut svm, None);
+    let immut_ix = build_initialize_amm_config_ix_with_proof(
+        &upgrade_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &program_data_pda,
+        &cfg0,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args0,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &upgrade_authority, &[], &[immut_ix]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+
+    // 4. Valid ProgramData with unrelated signer -> 6010 UnauthorizedAuthority
+    seed_universal_amm_program_data(&mut svm, Some(&upgrade_authority.pubkey()));
+    let stranger_root_ix = build_initialize_amm_config_ix_with_proof(
+        &stranger.pubkey(),
+        &ops_authority.pubkey(),
+        &program_data_pda,
+        &cfg0,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args0,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &stranger, &[], &[stranger_root_ix]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+
+    // 5. Authorized upgrade_authority creates AmmConfig(0) designating distinct ops_authority -> authority_class=1
+    let ok_root_ix = build_initialize_amm_config_ix_with_proof(
+        &upgrade_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &program_data_pda,
+        &cfg0,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args0,
+    );
+    let meta0 = send_tx(&mut svm, &upgrade_authority, &[], &[ok_root_ix]);
+    let stored0 = read_amm_config(&svm, &cfg0);
+    assert_eq!(stored0.index, 0);
+    assert_eq!(stored0.ops_authority, ops_authority.pubkey().to_bytes());
+    assert_eq!(
+        stored0.emergency_pause_authority,
+        emergency_pause_authority.pubkey().to_bytes()
+    );
+    let evs0 = decode_events_from_meta(&meta0);
+    assert_eq!(evs0.len(), 1);
+    match evs0[0] {
+        AmmEvent::AmmConfigInitialized(ev) => {
+            assert_eq!(ev.amm_config, cfg0.to_bytes());
+            assert_eq!(ev.authority, upgrade_authority.pubkey().to_bytes());
+            assert_eq!(ev.ops_authority, ops_authority.pubkey().to_bytes());
+            assert_eq!(
+                ev.protocol_fee_recipient,
+                protocol_owner.pubkey().to_bytes()
+            );
+            assert_eq!(ev.fund_fee_recipient, fund_owner.pubkey().to_bytes());
+            assert_eq!(
+                ev.emergency_pause_authority,
+                emergency_pause_authority.pubkey().to_bytes()
+            );
+            assert_eq!(ev.trade_fee_rate, 2_500);
+            assert_eq!(ev.index, 0);
+            assert_eq!(ev.authority_class, 1);
+        }
+        other => panic!("expected AmmConfigInitializedEvent, got {other:?}"),
+    }
+
+    // 6. ops_authority cannot escalate ops_authority_account when creating AmmConfig(1) -> 6010
+    let (cfg1, _) = derive_amm_config_pda(1);
+    let args1 = InitializeAmmConfigIx::new(1, 0, 5_000, 100_000, 50_000, 500, 200_000, 1, 0);
+    let escalate_ix = build_initialize_amm_config_ix_with_proof(
+        &ops_authority.pubkey(),
+        &stranger.pubkey(),
+        &cfg0,
+        &cfg1,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args1,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &ops_authority, &[], &[escalate_ix]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+
+    // 7. Unrelated signer using AmmConfig(0) proof -> 6010
+    let stranger_tier_ix = build_initialize_amm_config_ix_with_proof(
+        &stranger.pubkey(),
+        &ops_authority.pubkey(),
+        &cfg0,
+        &cfg1,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args1,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &stranger, &[], &[stranger_tier_ix]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+
+    // 8. Non-root AmmConfig(1) proof with wrong PDA (or fake proof) -> 6003
+    let bad_tier_proof = build_initialize_amm_config_ix_with_proof(
+        &ops_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &fake_pda,
+        &cfg1,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args1,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut svm, &ops_authority, &[], &[bad_tier_proof]),
+        ProtocolError::InvalidPdaDerivation,
+    );
+
+    // 9. Authorized root ops_authority creates AmmConfig(1) via AmmConfig(0) proof -> authority_class=0
+    let ok_tier_ix = build_initialize_amm_config_ix_with_proof(
+        &ops_authority.pubkey(),
+        &ops_authority.pubkey(),
+        &cfg0,
+        &cfg1,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args1,
+    );
+    let meta1 = send_tx(&mut svm, &ops_authority, &[], &[ok_tier_ix]);
+    let stored1 = read_amm_config(&svm, &cfg1);
+    assert_eq!(stored1.index, 1);
+    assert_eq!(stored1.ops_authority, ops_authority.pubkey().to_bytes());
+    let evs1 = decode_events_from_meta(&meta1);
+    assert_eq!(evs1.len(), 1);
+    match evs1[0] {
+        AmmEvent::AmmConfigInitialized(ev) => {
+            assert_eq!(ev.amm_config, cfg1.to_bytes());
+            assert_eq!(ev.authority, ops_authority.pubkey().to_bytes());
+            assert_eq!(ev.ops_authority, ops_authority.pubkey().to_bytes());
+            assert_eq!(ev.index, 1);
+            assert_eq!(ev.authority_class, 0);
+        }
+        other => panic!("expected AmmConfigInitializedEvent, got {other:?}"),
+    }
+
+    // 10. UpgradeAuthority can also create AmmConfig(2) with a fresh ops_authority -> authority_class=1
+    let ops2 = Keypair::new();
+    let (cfg2, _) = derive_amm_config_pda(2);
+    let args2 = InitializeAmmConfigIx::new(2, 0, 10_000, 100_000, 50_000, 500, 200_000, 1, 0);
+    let ok_tier2_ix = build_initialize_amm_config_ix_with_proof(
+        &upgrade_authority.pubkey(),
+        &ops2.pubkey(),
+        &program_data_pda,
+        &cfg2,
+        &protocol_owner.pubkey(),
+        &fund_owner.pubkey(),
+        &emergency_pause_authority.pubkey(),
+        args2,
+    );
+    let meta2 = send_tx(&mut svm, &upgrade_authority, &[], &[ok_tier2_ix]);
+    assert_eq!(read_amm_config(&svm, &cfg2).ops_authority, ops2.pubkey().to_bytes());
+    assert!(matches!(
+        decode_events_from_meta(&meta2)[0],
+        AmmEvent::AmmConfigInitialized(ev) if ev.index == 2 && ev.authority_class == 1
+    ));
+}
+
+#[test]
+fn update_pool_status_dual_authority_classes_events_and_sovereign_override() {
+    let mut f = PoolFixture::new(false, false, 0, 0, 0, 0, 3, 0, 20_000_000, 20_000_000, 0);
+    let stranger = Keypair::new();
+    f.svm
+        .airdrop(&stranger.pubkey(), 2 * LAMPORTS_PER_SOL)
+        .unwrap();
+
+    // 1. Ops & Emergency signers can set 0x01, 0x04, 0x08, 0x00 and each emits PoolStatusUpdatedEvent(authority_class=0)
+    let mut expected_old = 0u8;
+    for (signer, new_status) in [
+        (&f.ops_authority, STATUS_DISABLE_DEPOSIT),
+        (&f.emergency_pause_authority, STATUS_DISABLE_SWAP),
+        (&f.emergency_pause_authority, STATUS_EMERGENCY_WITHDRAW_ONLY),
+        (&f.ops_authority, 0u8),
+    ] {
+        let ix =
+            build_update_pool_status_ix(&signer.pubkey(), &f.amm_config, &f.pool_state, new_status);
+        let meta = send_tx(&mut f.svm, signer, &[], &[ix]);
+        let evs = decode_events_from_meta(&meta);
+        assert_eq!(evs.len(), 1);
+        match evs[0] {
+            AmmEvent::PoolStatusUpdated(ev) => {
+                assert_eq!(ev.pool_state, f.pool_state.to_bytes());
+                assert_eq!(ev.amm_config, f.amm_config.to_bytes());
+                assert_eq!(ev.authority, signer.pubkey().to_bytes());
+                assert_eq!(ev.old_status, expected_old);
+                assert_eq!(ev.new_status, new_status);
+                assert_eq!(ev.authority_class, 0);
+            }
+            other => panic!("expected PoolStatusUpdatedEvent, got {other:?}"),
+        }
+        expected_old = new_status;
+    }
+
+    // 2. Ops and Emergency signers are rejected 6012 on STATUS_DISABLE_WITHDRAW (0x02) and reserved 0xF0
+    for signer in [&f.ops_authority, &f.emergency_pause_authority] {
+        for bad in [STATUS_DISABLE_WITHDRAW, 0x10] {
+            let ix =
+                build_update_pool_status_ix(&signer.pubkey(), &f.amm_config, &f.pool_state, bad);
+            assert_custom_err(
+                send_tx_expect_err(&mut f.svm, signer, &[], &[ix]),
+                ProtocolError::InvalidPoolStatusBits,
+            );
+        }
+    }
+
+    // 3. Unrelated signer fails 6010 on both 5-acct and 6-acct paths
+    let bad_5 = build_update_pool_status_ix(
+        &stranger.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        STATUS_DISABLE_SWAP,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &stranger, &[], &[bad_5]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+    let bad_6 = build_update_pool_status_ix_with_program_data(
+        &stranger.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &f.program_data,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &stranger, &[], &[bad_6]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+    // Ops authority passing program_data (attempting class 1) also fails 6010!
+    let ops_as_upgrade = build_update_pool_status_ix_with_program_data(
+        &f.ops_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &f.program_data,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &f.ops_authority, &[], &[ops_as_upgrade]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+
+    // 4. Wrong program_data PDA -> 6003; forged program_data owner -> 6002; revoked upgrade_authority = None -> 6010
+    let wrong_pda = Keypair::new().pubkey();
+    let ix_wrong_pda = build_update_pool_status_ix_with_program_data(
+        &f.upgrade_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &wrong_pda,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &f.upgrade_authority, &[], &[ix_wrong_pda]),
+        ProtocolError::InvalidPdaDerivation,
+    );
+
+    let saved_pd = f.svm.get_account(&f.program_data).unwrap();
+    f.svm
+        .set_account(
+            f.program_data,
+            Account {
+                lamports: saved_pd.lamports,
+                data: saved_pd.data.clone(),
+                owner: SYSTEM_PROGRAM_ID,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
+    let ix_wrong_owner = build_update_pool_status_ix_with_program_data(
+        &f.upgrade_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &f.program_data,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &f.upgrade_authority, &[], &[ix_wrong_owner]),
+        ProtocolError::InvalidAccountOwner,
+    );
+
+    seed_universal_amm_program_data(&mut f.svm, None);
+    let ix_revoked = build_update_pool_status_ix_with_program_data(
+        &f.upgrade_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &f.program_data,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &f.upgrade_authority, &[], &[ix_revoked]),
+        ProtocolError::UnauthorizedAuthority,
+    );
+    // Restore valid ProgramData with upgrade_authority
+    f.svm.set_account(f.program_data, saved_pd).unwrap();
+    assert_eq!(
+        f.svm.get_account(&f.program_data).unwrap().owner,
+        BPF_LOADER_UPGRADEABLE_ID
+    );
+
+    // 5. Upgrade Authority is rejected 6012 on (0x08 | 0x02) and 0xF0
+    for bad_up in [
+        STATUS_EMERGENCY_WITHDRAW_ONLY | STATUS_DISABLE_WITHDRAW,
+        0x20,
+    ] {
+        let ix = build_update_pool_status_ix_with_program_data(
+            &f.upgrade_authority.pubkey(),
+            &f.amm_config,
+            &f.pool_state,
+            &f.program_data,
+            bad_up,
+        );
+        assert_custom_err(
+            send_tx_expect_err(&mut f.svm, &f.upgrade_authority, &[], &[ix]),
+            ProtocolError::InvalidPoolStatusBits,
+        );
+    }
+
+    // 6. Upgrade Authority sets 0x02 (STATUS_DISABLE_WITHDRAW) -> emits authority_class=1 and blocks Withdraw (6014)
+    let disable_wd_ix = build_update_pool_status_ix_with_program_data(
+        &f.upgrade_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &f.program_data,
+        STATUS_DISABLE_WITHDRAW,
+    );
+    let disable_meta = send_tx(&mut f.svm, &f.upgrade_authority, &[], &[disable_wd_ix]);
+    match decode_events_from_meta(&disable_meta)[0] {
+        AmmEvent::PoolStatusUpdated(ev) => {
+            assert_eq!(ev.old_status, 0);
+            assert_eq!(ev.new_status, STATUS_DISABLE_WITHDRAW);
+            assert_eq!(ev.authority_class, 1);
+            assert_eq!(ev.authority, f.upgrade_authority.pubkey().to_bytes());
+        }
+        other => panic!("expected PoolStatusUpdatedEvent, got {other:?}"),
+    }
+    let pool = read_pool_state(&f.svm, &f.pool_state);
+    assert_eq!(pool.status, STATUS_DISABLE_WITHDRAW);
+    let wd_blocked = build_withdraw_ix(
+        &f.payer.pubkey(),
+        &f.pool_state,
+        &f.creator_0,
+        &f.creator_1,
+        &f.creator_lp,
+        &pool,
+        WithdrawIx::new(500_000, 1, 1, 0, 0),
+    );
+    assert_custom_err(
+        send_tx_expect_err(&mut f.svm, &f.payer, &[], &[wd_blocked]),
+        ProtocolError::PoolWithdrawalsDisabled,
+    );
+
+    // 7. Emergency/Ops flips 0x02 -> 0x08 (STATUS_EMERGENCY_WITHDRAW_ONLY), re-enabling Withdraw while blocking Deposit/Swap
+    let flip_emerg = build_update_pool_status_ix(
+        &f.emergency_pause_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        STATUS_EMERGENCY_WITHDRAW_ONLY,
+    );
+    let flip_meta = send_tx(
+        &mut f.svm,
+        &f.emergency_pause_authority,
+        &[],
+        &[flip_emerg],
+    );
+    match decode_events_from_meta(&flip_meta)[0] {
+        AmmEvent::PoolStatusUpdated(ev) => {
+            assert_eq!(ev.old_status, STATUS_DISABLE_WITHDRAW);
+            assert_eq!(ev.new_status, STATUS_EMERGENCY_WITHDRAW_ONLY);
+            assert_eq!(ev.authority_class, 0);
+        }
+        other => panic!("expected PoolStatusUpdatedEvent, got {other:?}"),
+    }
+    let pool_emerg = read_pool_state(&f.svm, &f.pool_state);
+    assert_eq!(pool_emerg.status, STATUS_EMERGENCY_WITHDRAW_ONLY);
+    assert_custom_err(
+        send_tx_expect_err(
+            &mut f.svm,
+            &f.payer,
+            &[],
+            &[build_deposit_ix(
+                &f.payer.pubkey(),
+                &f.pool_state,
+                &f.creator_0,
+                &f.creator_1,
+                &f.creator_lp,
+                &pool_emerg,
+                DepositIx::new(100_000, 1_000_000, 1_000_000, 0, 0),
+            )],
+        ),
+        ProtocolError::PoolDepositsDisabled,
+    );
+    assert_custom_err(
+        send_tx_expect_err(
+            &mut f.svm,
+            &f.payer,
+            &[],
+            &[build_swap_base_in_ix(
+                &f.payer.pubkey(),
+                &f.pool_state,
+                &f.creator_0,
+                &f.creator_1,
+                true,
+                &pool_emerg,
+                None,
+                SwapBaseInIx::new(100_000, 1, 0, 0, 0),
+            )],
+        ),
+        ProtocolError::PoolSwapsDisabled,
+    );
+    send_tx(
+        &mut f.svm,
+        &f.payer,
+        &[],
+        &[build_withdraw_ix(
+            &f.payer.pubkey(),
+            &f.pool_state,
+            &f.creator_0,
+            &f.creator_1,
+            &f.creator_lp,
+            &pool_emerg,
+            WithdrawIx::new(500_000, 1, 1, 0, 0),
+        )],
+    );
+
+    // 8. Raw storage (0x08 | 0x02) sovereign override still permits Withdraw!
+    let mut pool_acc = f.svm.get_account(&f.pool_state).unwrap();
+    pool_acc.data[296] = STATUS_EMERGENCY_WITHDRAW_ONLY | STATUS_DISABLE_WITHDRAW;
+    f.svm.set_account(f.pool_state, pool_acc).unwrap();
+    send_tx(
+        &mut f.svm,
+        &f.payer,
+        &[],
+        &[build_withdraw_ix(
+            &f.payer.pubkey(),
+            &f.pool_state,
+            &f.creator_0,
+            &f.creator_1,
+            &f.creator_lp,
+            &pool_emerg,
+            WithdrawIx::new(500_000, 1, 1, 0, 0),
+        )],
+    );
+}
+
+#[test]
+fn fee_claims_emit_memo_when_destination_requires_memo_transfer() {
+    let mut f = PoolFixture::new(true, false, 0, 0, 0, 0, 3, 0, 50_000_000, 50_000_000, 0);
+    let pool_pre = read_pool_state(&f.svm, &f.pool_state);
+
+    // Generate token_0 protocol, fund, and creator fees
+    send_tx(
+        &mut f.svm,
+        &f.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &f.payer.pubkey(),
+            &f.pool_state,
+            &f.creator_0,
+            &f.creator_1,
+            true,
+            &pool_pre,
+            None,
+            SwapBaseInIx::new(10_000_000, 1, 0, 0, 0),
+        )],
+    );
+    let pool = read_pool_state(&f.svm, &f.pool_state);
+
+    let proto_0 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.protocol_owner.pubkey(),
+        &f.mint_0,
+        &f.prog_0,
+        None,
+        0,
+        6,
+    );
+    let proto_1 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.protocol_owner.pubkey(),
+        &f.mint_1,
+        &f.prog_1,
+        None,
+        0,
+        6,
+    );
+    let fund_0 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.fund_owner.pubkey(),
+        &f.mint_0,
+        &f.prog_0,
+        None,
+        0,
+        6,
+    );
+    let fund_1 = create_ata_and_fund(
+        &mut f.svm,
+        &f.payer,
+        &f.fund_owner.pubkey(),
+        &f.mint_1,
+        &f.prog_1,
+        None,
+        0,
+        6,
+    );
+
+    // Reallocate + enable MemoTransfer on proto_0 (Token-2022) and f.creator_0 (Token-2022)
+    let enable_memo = |svm: &mut LiteSVM, payer: &Keypair, account: &Address, owner: &Keypair| {
+        let mut realloc_data = Vec::with_capacity(3);
+        realloc_data.push(29); // Reallocate
+        realloc_data.extend_from_slice(&8u16.to_le_bytes()); // ExtensionType::MemoTransfer
+        let realloc_ix = Instruction {
+            program_id: TOKEN_2022_ID,
+            accounts: vec![
+                AccountMeta::new(*account, false),
+                AccountMeta::new(payer.pubkey(), true),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+                AccountMeta::new_readonly(owner.pubkey(), true),
+            ],
+            data: realloc_data,
+        };
+        let enable_ix = Instruction {
+            program_id: TOKEN_2022_ID,
+            accounts: vec![
+                AccountMeta::new(*account, false),
+                AccountMeta::new_readonly(owner.pubkey(), true),
+            ],
+            data: vec![30, 0], // MemoTransferExtension::Enable
+        };
+        send_tx(svm, payer, &[owner], &[realloc_ix, enable_ix]);
+    };
+    enable_memo(&mut f.svm, &f.payer, &proto_0, &f.protocol_owner);
+    enable_memo(&mut f.svm, &f.payer, &f.creator_0, &f.payer);
+
+    // Without SPL Memo in trailing accounts -> Token-2022 Custom(36) NoMemo
+    let proto_no_memo = build_collect_protocol_and_fund_fees_ix(
+        &f.ops_authority.pubkey(),
+        &f.amm_config,
+        &f.pool_state,
+        &pool,
+        &proto_0,
+        &proto_1,
+        &fund_0,
+        &fund_1,
+        CollectProtocolAndFundFeesIx::new(0, u64::MAX, u64::MAX, 0, 0),
+    );
+    let err_proto = send_tx_expect_err(
+        &mut f.svm,
+        &f.ops_authority,
+        &[],
+        std::slice::from_ref(&proto_no_memo),
+    );
+    assert!(
+        matches!(
+            err_proto.err,
+            TransactionError::InstructionError(_, InstructionError::Custom(36))
+        ),
+        "expected NoMemo Custom(36), got {:?}",
+        err_proto.err
+    );
+
+    // With SPL Memo in trailing accounts -> succeeds!
+    let mut proto_with_memo = proto_no_memo;
+    proto_with_memo
+        .accounts
+        .push(AccountMeta::new_readonly(SPL_MEMO_ID, false));
+    send_tx(&mut f.svm, &f.ops_authority, &[], &[proto_with_memo]);
+    assert_eq!(
+        read_token_amount(&f.svm, &proto_0),
+        pool.protocol_fees_token_0
+    );
+
+    // Creator fee claim: without SPL Memo -> Custom(36); with SPL Memo -> succeeds!
+    let crank = Keypair::new();
+    f.svm.airdrop(&crank.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let creator_no_memo = build_collect_creator_fee_permissionless_ix(
+        &crank.pubkey(),
+        &f.pool_state,
+        &pool,
+        &f.creator_0,
+        &f.creator_1,
+    );
+    let err_creator = send_tx_expect_err(
+        &mut f.svm,
+        &crank,
+        &[],
+        std::slice::from_ref(&creator_no_memo),
+    );
+    assert!(
+        matches!(
+            err_creator.err,
+            TransactionError::InstructionError(_, InstructionError::Custom(36))
+        ),
+        "expected NoMemo Custom(36), got {:?}",
+        err_creator.err
+    );
+
+    let pre_c0 = read_token_amount(&f.svm, &f.creator_0);
+    let mut creator_with_memo = creator_no_memo;
+    creator_with_memo
+        .accounts
+        .push(AccountMeta::new_readonly(SPL_MEMO_ID, false));
+    send_tx(&mut f.svm, &crank, &[], &[creator_with_memo]);
+    assert_eq!(
+        read_token_amount(&f.svm, &f.creator_0) - pre_c0,
+        pool.creator_fees_token_0
+    );
 }

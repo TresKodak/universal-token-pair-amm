@@ -1,33 +1,161 @@
 //! Administrative, governance, fee-claim, and unactivated-pool cleanup instructions (`0x0B`..=`0x0F`).
 
 use amm_abi::{
+    instructions::{
+        ACCOUNTS_LEN_CLEANUP_UNACTIVATED_POOL, ACCOUNTS_LEN_INITIALIZE_AMM_CONFIG,
+        ACCOUNTS_LEN_UPDATE_POOL_STATUS,
+    },
     seeds::{
         MAX_CREATOR_FEE_RATE, MAX_FIXED_TRADE_FEE_RATE, MAX_FUND_FEE_RATE, MAX_PROTOCOL_FEE_RATE,
         MAX_PROTOCOL_PLUS_FUND_FEE_RATE, MIN_FIXED_TRADE_FEE_RATE,
     },
-    AmmConfig, CleanupUnactivatedPoolIx, CollectCreatorFeePermissionlessIx,
-    CollectProtocolAndFundFeesIx, FeeClaimEvent, InitializeAmmConfigIx, PoolState, PoolStatus,
+    AmmConfig, AmmConfigInitializedEvent, CleanupUnactivatedPoolIx,
+    CollectCreatorFeePermissionlessIx, CollectProtocolAndFundFeesIx, FeeClaimEvent,
+    InitializeAmmConfigIx, PoolCleanedUpEvent, PoolState, PoolStatus, PoolStatusUpdatedEvent,
     ProtocolAndFundClaimTarget, ProtocolError, UpdatePoolStatusIx, AMM_CONFIG_SEED,
-    FEE_RATE_DENOMINATOR, POOL_AUTHORITY_SEED, SYSTEM_PROGRAM_ID,
+    BPF_LOADER_UPGRADEABLE_ID, FEE_RATE_DENOMINATOR, POOL_AUTHORITY_SEED, SYSTEM_PROGRAM_ID,
     UNACTIVATED_POOL_CLEANUP_GRACE_SECONDS, ZERO_PUBKEY,
 };
 use amm_math::FeeConfig;
 use pinocchio::{
     account_info::AccountInfo,
     instruction::{Seed, Signer},
-    pubkey::find_program_address,
+    pubkey::{find_program_address, Pubkey},
     sysvars::{clock::Clock, rent::Rent, Sysvar},
     ProgramResult,
 };
 
 use crate::{
     cpi::{
-        system_create_account, token_close_account, token_transfer_checked, verify_canonical_ata,
+        find_memo_program, maybe_emit_transfer_memo, system_create_account, token_close_account,
+        token_transfer_checked, verify_canonical_ata,
     },
     error::AmmResult,
     events::{emit_cpi_wire, verify_event_accounts},
     state::{pool_effective_reserves, read_token_amount, verify_pool_authority},
 };
+
+/// Precomputed `find_program_address(&[&crate::ID], &BPF_LOADER_UPGRADEABLE_ID).0`.
+pub const UNIVERSAL_AMM_PROGRAM_DATA_PDA: Pubkey = [
+    250, 0, 196, 189, 101, 16, 162, 14, 245, 187, 16, 108, 110, 121, 221, 51, 158, 196, 160, 80,
+    190, 199, 230, 93, 116, 239, 162, 78, 186, 190, 171, 32,
+];
+
+/// Authenticates that `signer` is the active BPF Loader Upgradeable upgrade authority
+/// recorded in `universal-amm`'s `ProgramData` account.
+#[inline(never)]
+pub fn verify_bpf_upgrade_authority(
+    program_data: &AccountInfo,
+    signer: &AccountInfo,
+) -> AmmResult {
+    if !signer.is_signer() {
+        return Err(ProtocolError::UnauthorizedAuthority.into());
+    }
+    if program_data.key() != &UNIVERSAL_AMM_PROGRAM_DATA_PDA {
+        return Err(ProtocolError::InvalidPdaDerivation.into());
+    }
+    if !program_data.is_owned_by(&BPF_LOADER_UPGRADEABLE_ID) {
+        return Err(ProtocolError::InvalidAccountOwner.into());
+    }
+    let data = program_data.try_borrow_data()?;
+    if data.len() < 45 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 3 {
+        return Err(ProtocolError::InvalidAccountDiscriminator.into());
+    }
+    if data[12] != 1 {
+        return Err(ProtocolError::UnauthorizedAuthority.into());
+    }
+    if data[13..45] == ZERO_PUBKEY || &data[13..45] != signer.key() {
+        return Err(ProtocolError::UnauthorizedAuthority.into());
+    }
+    Ok(())
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn emit_amm_config_initialized_event(
+    event_authority: &AccountInfo,
+    amm_config: &Pubkey,
+    authority: &Pubkey,
+    ops_authority: &Pubkey,
+    protocol_fee_recipient: &Pubkey,
+    fund_fee_recipient: &Pubkey,
+    emergency_pause_authority: &Pubkey,
+    ix: &InitializeAmmConfigIx,
+    authority_class: u8,
+    timestamp: i64,
+    slot: u64,
+) -> AmmResult {
+    let ev = AmmConfigInitializedEvent {
+        amm_config: *amm_config,
+        authority: *authority,
+        ops_authority: *ops_authority,
+        protocol_fee_recipient: *protocol_fee_recipient,
+        fund_fee_recipient: *fund_fee_recipient,
+        emergency_pause_authority: *emergency_pause_authority,
+        create_pool_fee_lamports: ix.create_pool_fee_lamports,
+        timestamp,
+        slot,
+        trade_fee_rate: ix.trade_fee_rate,
+        protocol_fee_rate: ix.protocol_fee_rate,
+        fund_fee_rate: ix.fund_fee_rate,
+        default_creator_fee_rate: ix.default_creator_fee_rate,
+        referral_carveout_rate: ix.referral_carveout_rate,
+        curve_support_mask: ix.curve_support_mask,
+        index: ix.index,
+        disable_create_pool: ix.disable_create_pool,
+        authority_class,
+        reserved: [0; 4],
+    };
+    emit_cpi_wire(event_authority, &ev.encode_wire())
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn emit_pool_status_updated_event(
+    event_authority: &AccountInfo,
+    pool_state: &Pubkey,
+    amm_config: &Pubkey,
+    authority: &Pubkey,
+    timestamp: i64,
+    slot: u64,
+    old_status: u8,
+    new_status: u8,
+    authority_class: u8,
+) -> AmmResult {
+    let ev = PoolStatusUpdatedEvent {
+        pool_state: *pool_state,
+        amm_config: *amm_config,
+        authority: *authority,
+        timestamp,
+        slot,
+        old_status,
+        new_status,
+        authority_class,
+        reserved: [0; 5],
+    };
+    emit_cpi_wire(event_authority, &ev.encode_wire())
+}
+
+#[inline(never)]
+fn emit_pool_cleaned_up_event(
+    event_authority: &AccountInfo,
+    pool_state: &Pubkey,
+    pool_creator: &Pubkey,
+    caller: &Pubkey,
+    lamports_returned: u64,
+    timestamp: i64,
+    slot: u64,
+) -> AmmResult {
+    let ev = PoolCleanedUpEvent {
+        pool_state: *pool_state,
+        pool_creator: *pool_creator,
+        caller: *caller,
+        lamports_returned,
+        timestamp,
+        slot,
+    };
+    emit_cpi_wire(event_authority, &ev.encode_wire())
+}
 
 /// `0x0C` `InitializeAmmConfig` (`SPEC.md` §2.4, §5.13).
 #[inline(never)]
@@ -36,22 +164,29 @@ pub fn process_initialize_amm_config(accounts: &[AccountInfo], data: &[u8]) -> P
 }
 
 fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
-    if accounts.len() < 6 {
+    if accounts.len() < ACCOUNTS_LEN_INITIALIZE_AMM_CONFIG {
         return Err(ProtocolError::InvalidInstructionDiscriminant.into());
     }
     let ix = InitializeAmmConfigIx::decode(data)?;
 
-    let ops_authority = &accounts[0];
+    let authority = &accounts[0];
     let amm_config = &accounts[1];
     let protocol_fee_recipient = &accounts[2];
     let fund_fee_recipient = &accounts[3];
     let emergency_pause_authority = &accounts[4];
     let system_program = &accounts[5];
+    let governance_proof = &accounts[6];
+    let ops_authority_account = &accounts[7];
+    let event_authority = &accounts[8];
+    let universal_amm_program = &accounts[9];
 
-    if !ops_authority.is_signer() {
+    if !authority.is_signer() {
         return Err(ProtocolError::UnauthorizedAuthority.into());
     }
-    if ops_authority.key() == &ZERO_PUBKEY
+    verify_event_accounts(event_authority, universal_amm_program)?;
+
+    if authority.key() == &ZERO_PUBKEY
+        || ops_authority_account.key() == &ZERO_PUBKEY
         || protocol_fee_recipient.key() == &ZERO_PUBKEY
         || fund_fee_recipient.key() == &ZERO_PUBKEY
         || emergency_pause_authority.key() == &ZERO_PUBKEY
@@ -61,6 +196,32 @@ fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResu
     if system_program.key() != &SYSTEM_PROGRAM_ID {
         return Err(ProtocolError::InvalidAccountOwner.into());
     }
+
+    let (authority_class, stored_ops_authority) =
+        if governance_proof.key() == &UNIVERSAL_AMM_PROGRAM_DATA_PDA {
+            verify_bpf_upgrade_authority(governance_proof, authority)?;
+            (1u8, *ops_authority_account.key())
+        } else if ix.index > 0 {
+            let root_index_le = 0u16.to_le_bytes();
+            let (root_pda, _) =
+                find_program_address(&[AMM_CONFIG_SEED, &root_index_le], &crate::ID);
+            if governance_proof.key() != &root_pda {
+                return Err(ProtocolError::InvalidPdaDerivation.into());
+            }
+            if !governance_proof.is_owned_by(&crate::ID) {
+                return Err(ProtocolError::InvalidAccountOwner.into());
+            }
+            let root_data = governance_proof.try_borrow_data()?;
+            let root = AmmConfig::from_bytes(&root_data)?;
+            if authority.key() != &root.ops_authority
+                || ops_authority_account.key() != &root.ops_authority
+            {
+                return Err(ProtocolError::UnauthorizedAuthority.into());
+            }
+            (0u8, root.ops_authority)
+        } else {
+            return Err(ProtocolError::InvalidPdaDerivation.into());
+        };
 
     let index_le = ix.index.to_le_bytes();
     let (expected_pda, bump) = find_program_address(&[AMM_CONFIG_SEED, &index_le], &crate::ID);
@@ -106,7 +267,7 @@ fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResu
     let signer = Signer::from(&seeds);
 
     system_create_account(
-        ops_authority,
+        authority,
         amm_config,
         system_program,
         rent,
@@ -115,23 +276,40 @@ fn initialize_amm_config_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResu
         &[signer],
     )?;
 
-    let mut cfg_data = amm_config.try_borrow_mut_data()?;
-    let cfg = AmmConfig::init_uninitialized_mut(&mut cfg_data)?;
-    cfg.index = ix.index;
-    cfg.bump = bump;
-    cfg.disable_create_pool = ix.disable_create_pool;
-    cfg.trade_fee_rate = ix.trade_fee_rate;
-    cfg.protocol_fee_rate = ix.protocol_fee_rate;
-    cfg.fund_fee_rate = ix.fund_fee_rate;
-    cfg.default_creator_fee_rate = ix.default_creator_fee_rate;
-    cfg.referral_carveout_rate = ix.referral_carveout_rate;
-    cfg.curve_support_mask = ix.curve_support_mask;
-    cfg.create_pool_fee_lamports = ix.create_pool_fee_lamports;
-    cfg.ops_authority = *ops_authority.key();
-    cfg.protocol_fee_recipient = *protocol_fee_recipient.key();
-    cfg.fund_fee_recipient = *fund_fee_recipient.key();
-    cfg.emergency_pause_authority = *emergency_pause_authority.key();
-    cfg.reserved = [0; 10];
+    {
+        let mut cfg_data = amm_config.try_borrow_mut_data()?;
+        let cfg = AmmConfig::init_uninitialized_mut(&mut cfg_data)?;
+        cfg.index = ix.index;
+        cfg.bump = bump;
+        cfg.disable_create_pool = ix.disable_create_pool;
+        cfg.trade_fee_rate = ix.trade_fee_rate;
+        cfg.protocol_fee_rate = ix.protocol_fee_rate;
+        cfg.fund_fee_rate = ix.fund_fee_rate;
+        cfg.default_creator_fee_rate = ix.default_creator_fee_rate;
+        cfg.referral_carveout_rate = ix.referral_carveout_rate;
+        cfg.curve_support_mask = ix.curve_support_mask;
+        cfg.create_pool_fee_lamports = ix.create_pool_fee_lamports;
+        cfg.ops_authority = stored_ops_authority;
+        cfg.protocol_fee_recipient = *protocol_fee_recipient.key();
+        cfg.fund_fee_recipient = *fund_fee_recipient.key();
+        cfg.emergency_pause_authority = *emergency_pause_authority.key();
+        cfg.reserved = [0; 10];
+    }
+
+    let clock = Clock::get()?;
+    emit_amm_config_initialized_event(
+        event_authority,
+        amm_config.key(),
+        authority.key(),
+        &stored_ops_authority,
+        protocol_fee_recipient.key(),
+        fund_fee_recipient.key(),
+        emergency_pause_authority.key(),
+        &ix,
+        authority_class,
+        clock.unix_timestamp,
+        clock.slot,
+    )?;
 
     Ok(())
 }
@@ -143,7 +321,7 @@ pub fn process_update_pool_status(accounts: &[AccountInfo], data: &[u8]) -> Prog
 }
 
 fn update_pool_status_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
-    if accounts.len() < 5 {
+    if accounts.len() < ACCOUNTS_LEN_UPDATE_POOL_STATUS {
         return Err(ProtocolError::InvalidInstructionDiscriminant.into());
     }
     let ix = UpdatePoolStatusIx::decode(data)?;
@@ -163,26 +341,52 @@ fn update_pool_status_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult 
         return Err(ProtocolError::InvalidAccountOwner.into());
     }
 
-    {
-        let cfg_data = amm_config.try_borrow_data()?;
-        let cfg = AmmConfig::from_bytes(&cfg_data)?;
-        if authority.key() != &cfg.ops_authority
-            && authority.key() != &cfg.emergency_pause_authority
+    let (validated_status, authority_class) = if accounts.len() >= 6 {
         {
-            return Err(ProtocolError::UnauthorizedAuthority.into());
+            let cfg_data = amm_config.try_borrow_data()?;
+            let _ = AmmConfig::from_bytes(&cfg_data)?;
         }
-    }
+        verify_bpf_upgrade_authority(&accounts[5], authority)?;
+        let status = PoolStatus::validate_upgrade_authority_transition(ix.new_status)?;
+        (status, 1u8)
+    } else {
+        {
+            let cfg_data = amm_config.try_borrow_data()?;
+            let cfg = AmmConfig::from_bytes(&cfg_data)?;
+            if authority.key() != &cfg.ops_authority
+                && authority.key() != &cfg.emergency_pause_authority
+            {
+                return Err(ProtocolError::UnauthorizedAuthority.into());
+            }
+        }
+        let status = PoolStatus::validate_ops_transition(ix.new_status)?;
+        (status, 0u8)
+    };
 
-    let validated_status = PoolStatus::validate_ops_transition(ix.new_status)?;
     let clock = Clock::get()?;
+    let old_status = {
+        let mut pool_data = pool_state.try_borrow_mut_data()?;
+        let pool = PoolState::from_bytes_mut(&mut pool_data)?;
+        if &pool.amm_config != amm_config.key() {
+            return Err(ProtocolError::InvalidPdaDerivation.into());
+        }
+        let old_status = pool.status;
+        pool.status = validated_status.bits();
+        pool.last_update_slot = clock.slot;
+        old_status
+    };
 
-    let mut pool_data = pool_state.try_borrow_mut_data()?;
-    let pool = PoolState::from_bytes_mut(&mut pool_data)?;
-    if &pool.amm_config != amm_config.key() {
-        return Err(ProtocolError::InvalidPdaDerivation.into());
-    }
-    pool.status = validated_status.bits();
-    pool.last_update_slot = clock.slot;
+    emit_pool_status_updated_event(
+        event_authority,
+        pool_state.key(),
+        amm_config.key(),
+        authority.key(),
+        clock.unix_timestamp,
+        clock.slot,
+        old_status,
+        validated_status.bits(),
+        authority_class,
+    )?;
 
     Ok(())
 }
@@ -208,6 +412,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
     }
     let extra_0 = &accounts[16..16 + hook_0_len];
     let extra_1 = &accounts[16 + hook_0_len..16 + hook_0_len + hook_1_len];
+    let memo_opt = find_memo_program(&accounts[16 + hook_0_len + hook_1_len..]);
 
     let ops_authority = &accounts[0];
     let amm_config = &accounts[1];
@@ -388,6 +593,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
     let auth_signer = Signer::from(&auth_seeds);
 
     if p0 > 0 {
+        maybe_emit_transfer_memo(token_0_program, protocol_recipient_token_0, memo_opt)?;
         token_transfer_checked(
             token_0_program,
             token_0_vault,
@@ -401,6 +607,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
         )?;
     }
     if p1 > 0 {
+        maybe_emit_transfer_memo(token_1_program, protocol_recipient_token_1, memo_opt)?;
         token_transfer_checked(
             token_1_program,
             token_1_vault,
@@ -414,6 +621,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
         )?;
     }
     if f0 > 0 {
+        maybe_emit_transfer_memo(token_0_program, fund_recipient_token_0, memo_opt)?;
         token_transfer_checked(
             token_0_program,
             token_0_vault,
@@ -427,6 +635,7 @@ fn collect_protocol_and_fund_fees_inner(accounts: &[AccountInfo], data: &[u8]) -
         )?;
     }
     if f1 > 0 {
+        maybe_emit_transfer_memo(token_1_program, fund_recipient_token_1, memo_opt)?;
         token_transfer_checked(
             token_1_program,
             token_1_vault,
@@ -505,6 +714,7 @@ fn collect_creator_fee_permissionless_inner(accounts: &[AccountInfo], data: &[u8
     }
     let extra_0 = &accounts[13..13 + hook_0_len];
     let extra_1 = &accounts[13 + hook_0_len..13 + hook_0_len + hook_1_len];
+    let memo_opt = find_memo_program(&accounts[13 + hook_0_len + hook_1_len..]);
 
     let crank = &accounts[0];
     let pool_authority = &accounts[1];
@@ -604,6 +814,7 @@ fn collect_creator_fee_permissionless_inner(accounts: &[AccountInfo], data: &[u8
     let auth_signer = Signer::from(&auth_seeds);
 
     if c0 > 0 {
+        maybe_emit_transfer_memo(token_0_program, creator_token_0, memo_opt)?;
         token_transfer_checked(
             token_0_program,
             token_0_vault,
@@ -617,6 +828,7 @@ fn collect_creator_fee_permissionless_inner(accounts: &[AccountInfo], data: &[u8
         )?;
     }
     if c1 > 0 {
+        maybe_emit_transfer_memo(token_1_program, creator_token_1, memo_opt)?;
         token_transfer_checked(
             token_1_program,
             token_1_vault,
@@ -663,7 +875,7 @@ pub fn process_cleanup_unactivated_pool(accounts: &[AccountInfo], data: &[u8]) -
 }
 
 fn cleanup_unactivated_pool_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
-    if accounts.len() < 8 {
+    if accounts.len() < ACCOUNTS_LEN_CLEANUP_UNACTIVATED_POOL {
         return Err(ProtocolError::InvalidInstructionDiscriminant.into());
     }
     let _ix = CleanupUnactivatedPoolIx::decode(data)?;
@@ -676,10 +888,13 @@ fn cleanup_unactivated_pool_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmR
     let token_1_vault = &accounts[5];
     let token_0_program = &accounts[6];
     let token_1_program = &accounts[7];
+    let event_authority = &accounts[8];
+    let universal_amm_program = &accounts[9];
 
     if !caller.is_signer() {
         return Err(ProtocolError::UnauthorizedAuthority.into());
     }
+    verify_event_accounts(event_authority, universal_amm_program)?;
     if !pool_state.is_owned_by(&crate::ID) {
         return Err(ProtocolError::InvalidAccountOwner.into());
     }
@@ -687,7 +902,7 @@ fn cleanup_unactivated_pool_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmR
     let clock = Clock::get()?;
     let now = clock.unix_timestamp;
 
-    let authority_bump = {
+    let (pool_creator, authority_bump) = {
         let pool_data = pool_state.try_borrow_data()?;
         let pool = PoolState::from_bytes(&pool_data)?;
         if pool.reentrancy_lock != 0 {
@@ -737,8 +952,11 @@ fn cleanup_unactivated_pool_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmR
             return Err(ProtocolError::PoolNotEmptyForCleanup.into());
         }
 
-        pool.authority_bump
+        (pool.pool_creator, pool.authority_bump)
     };
+
+    let v0_lamports = token_0_vault.lamports();
+    let v1_lamports = token_1_vault.lamports();
 
     let bump_seed = [authority_bump];
     let auth_seeds = [
@@ -776,6 +994,22 @@ fn cleanup_unactivated_pool_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmR
             .checked_add(pool_lamports)
             .ok_or(ProtocolError::MathOverflow)?;
     }
+
+    let lamports_returned = v0_lamports
+        .checked_add(v1_lamports)
+        .and_then(|sum| sum.checked_add(pool_lamports))
+        .ok_or(ProtocolError::MathOverflow)?;
+
+    emit_pool_cleaned_up_event(
+        event_authority,
+        pool_state.key(),
+        &pool_creator,
+        caller.key(),
+        lamports_returned,
+        now,
+        clock.slot,
+    )?;
+
     pool_state.close()?;
 
     Ok(())
