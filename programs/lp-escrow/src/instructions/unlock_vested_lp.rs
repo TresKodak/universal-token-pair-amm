@@ -77,6 +77,7 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
         cliff_timestamp,
         end_timestamp,
         locked_sqrt_k_principal,
+        has_pending_layout,
         pending_0,
         pending_1,
         cp0,
@@ -111,6 +112,7 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
         if &escrow.vesting_beneficiary != vesting_beneficiary.key() {
             return Err(to_program_error(ProtocolError::UnauthorizedAuthority));
         }
+        let has_pending_layout = escrow.has_both_tokens_pending_fees_layout();
         let (pending_0, pending_1) = escrow.pending_both_tokens_fees();
         (
             escrow.fee_key_mint,
@@ -123,6 +125,7 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
             escrow.cliff_timestamp,
             escrow.end_timestamp,
             escrow.locked_sqrt_k_principal.to_u128(),
+            has_pending_layout,
             pending_0,
             pending_1,
             escrow.fee_growth_checkpoint_0_x64.to_u128(),
@@ -147,6 +150,9 @@ pub fn process_unlock_vested_lp(accounts: &[AccountInfo], data: &[u8]) -> Progra
             Some(FeeCollectionMode::QuoteOnlyToken0 | FeeCollectionMode::QuoteOnlyToken1)
             | None => return Err(to_program_error(ProtocolError::InvalidFeeRateConfiguration)),
         };
+        if is_compounding && has_pending_layout {
+            return Err(to_program_error(ProtocolError::InvariantViolation));
+        }
         if lp_mint.key() != &pool.lp_mint {
             return Err(to_program_error(ProtocolError::InvalidPdaDerivation));
         }

@@ -293,6 +293,7 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
     let (
         fee_key_mint,
         escrow_locked_lp,
+        escrow_has_pending_layout,
         escrow_pending_0,
         escrow_pending_1,
         escrow_cp0,
@@ -319,10 +320,12 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
         if lp_escrow.key() != &expected_escrow {
             return Err(ProtocolError::InvalidPdaDerivation.into());
         }
+        let has_pending_layout = escrow.has_both_tokens_pending_fees_layout();
         let (pending_0, pending_1) = escrow.pending_both_tokens_fees();
         (
             escrow.fee_key_mint,
             escrow.current_locked_lp,
+            has_pending_layout,
             pending_0,
             pending_1,
             escrow.fee_growth_checkpoint_0_x64.to_u128(),
@@ -369,6 +372,9 @@ fn claim_locked_fee_inner(accounts: &[AccountInfo], data: &[u8]) -> AmmResult {
 
         let (is_compounding, gross_0, gross_1) = match mode {
             FeeCollectionMode::Compounding => {
+                if escrow_has_pending_layout {
+                    return Err(ProtocolError::InvariantViolation.into());
+                }
                 if ix.max_lp_fee_shares == 0 {
                     return Err(ProtocolError::ZeroClaimableLockedFees.into());
                 }

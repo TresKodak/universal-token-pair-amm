@@ -91,6 +91,7 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         escrow_bump,
         current_locked_lp,
         locked_sqrt_k_principal,
+        has_pending_layout,
         pending_0,
         pending_1,
         cp0,
@@ -116,12 +117,14 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
         if &derived != lp_escrow.key() {
             return Err(to_program_error(ProtocolError::InvalidPdaDerivation));
         }
+        let has_pending_layout = escrow.has_both_tokens_pending_fees_layout();
         let (pending_0, pending_1) = escrow.pending_both_tokens_fees();
         (
             escrow.fee_key_mint,
             escrow.bump,
             escrow.current_locked_lp,
             escrow.locked_sqrt_k_principal.to_u128(),
+            has_pending_layout,
             pending_0,
             pending_1,
             escrow.fee_growth_checkpoint_0_x64.to_u128(),
@@ -207,6 +210,9 @@ pub fn process_claim_locked_fee(accounts: &[AccountInfo], data: &[u8]) -> Progra
 
     match mode {
         FeeCollectionMode::Compounding => {
+            if has_pending_layout {
+                return Err(to_program_error(ProtocolError::InvariantViolation));
+            }
             let plan = compute_claimable_fee_shares(
                 locked_sqrt_k_principal,
                 current_locked_lp,

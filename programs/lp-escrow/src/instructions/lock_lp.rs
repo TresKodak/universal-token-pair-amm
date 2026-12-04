@@ -391,14 +391,19 @@ pub fn process_lock_lp(accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
         escrow.bump = escrow_bump;
         escrow.vault_bump = vault_bump;
         escrow.version = LpEscrowState::VERSION;
-        escrow.flags = 0;
         escrow.initial_locked_lp = received_lp;
         escrow.current_locked_lp = received_lp;
         escrow.unlocked_vested_lp = 0;
         escrow.start_timestamp = now;
         escrow.cliff_timestamp = stored_cliff;
         escrow.end_timestamp = stored_end;
-        escrow.locked_sqrt_k_principal = U128Le::from_u128(locked_sqrt_k_principal);
+        if fee_mode == FeeCollectionMode::BothTokens {
+            escrow.flags = 0;
+            escrow.set_pending_both_tokens_fees(0, 0);
+        } else {
+            escrow.flags = 0;
+            escrow.locked_sqrt_k_principal = U128Le::from_u128(locked_sqrt_k_principal);
+        }
         escrow.fee_growth_checkpoint_0_x64 = fee_growth_0;
         escrow.fee_growth_checkpoint_1_x64 = fee_growth_1;
         escrow.claimed_fees_token_0 = 0;

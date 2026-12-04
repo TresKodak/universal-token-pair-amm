@@ -36,6 +36,12 @@ pub const CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED: u32 = 1 << 0;
 /// Current schema version for `LpEscrowState` (`1`).
 pub const LP_ESCROW_STATE_VERSION: u8 = 1;
 
+/// Bit `0` of `LpEscrowState.flags`: marks `locked_sqrt_k_principal` `[lo, hi]` as
+/// packed `(pending_fees_token_0, pending_fees_token_1)` for non-compounding (`BothTokens`)
+/// escrows. Legacy `v1` `BothTokens` escrows have this bit unset (`0`) and carry `(0, 0)`
+/// pending fees until lazily migrated on their first `UnlockVestedLp` or `ClaimLockedFee`.
+pub const LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES: u32 = 1 << 0;
+
 /// Current schema version for `SupportMintBadge` (`1`).
 pub const SUPPORT_MINT_BADGE_VERSION: u8 = 1;
 
@@ -913,18 +919,34 @@ impl LpEscrowState {
         unsafe { struct_as_bytes(self) }
     }
 
+    /// Returns `true` when `flags` marks `locked_sqrt_k_principal` as packed
+    /// `(pending_fees_token_0, pending_fees_token_1)` (`LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES`).
+    /// Legacy `v1` `BothTokens` escrows leave this bit unset (`0`).
+    #[inline]
+    pub const fn has_both_tokens_pending_fees_layout(&self) -> bool {
+        (self.flags & LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES) != 0
+    }
+
     /// Reads `(pending_fees_token_0, pending_fees_token_1)` packed inside
     /// `locked_sqrt_k_principal` `[lo, hi]` for non-compounding (`BothTokens`) escrows.
+    ///
+    /// Returns `(0, 0)` when [`Self::has_both_tokens_pending_fees_layout`] is `false`, ensuring
+    /// pre-flag legacy `v1` `BothTokens` accounts never credit their old `locked_sqrt_k_principal`
+    /// field as unpaid swap fees during an in-place upgrade.
     #[inline]
     pub const fn pending_both_tokens_fees(&self) -> (u64, u64) {
+        if !self.has_both_tokens_pending_fees_layout() {
+            return (0, 0);
+        }
         let [p0, p1] = self.locked_sqrt_k_principal.to_words();
         (p0, p1)
     }
 
-    /// Stores `(pending_fees_token_0, pending_fees_token_1)` inside
-    /// `locked_sqrt_k_principal` `[lo, hi]` for non-compounding (`BothTokens`) escrows.
+    /// Marks `flags` with [`LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES`] and stores
+    /// `(pending_fees_token_0, pending_fees_token_1)` inside `locked_sqrt_k_principal` `[lo, hi]`.
     #[inline]
     pub fn set_pending_both_tokens_fees(&mut self, pending_0: u64, pending_1: u64) {
+        self.flags |= LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES;
         self.locked_sqrt_k_principal = U128Le([pending_0.to_le(), pending_1.to_le()]);
     }
 }

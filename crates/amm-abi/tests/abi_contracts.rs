@@ -694,13 +694,30 @@ fn zero_copy_casts_enforce_alignment_length_discriminator_version_and_twap() {
         let escrow = LpEscrowState::init_uninitialized_mut(&mut escrow_buf.0).unwrap();
         escrow.initial_locked_lp = 1_000_000;
         escrow.locked_sqrt_k_principal = U128Le::from_u128(500_000);
+        // Legacy v1 BothTokens format (flags == 0) never credits locked_sqrt_k_principal as fees.
+        assert_eq!(LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES, 1 << 0);
+        assert!(!escrow.has_both_tokens_pending_fees_layout());
+        assert_eq!(escrow.pending_both_tokens_fees(), (0, 0));
+        escrow.locked_sqrt_k_principal = U128Le([123, 456]);
+        assert_eq!(escrow.pending_both_tokens_fees(), (0, 0));
     }
+    let legacy_escrow = LpEscrowState::from_bytes(&escrow_buf.0).unwrap();
+    assert_eq!(legacy_escrow.initial_locked_lp, 1_000_000);
+    assert_eq!(legacy_escrow.flags, 0);
+    assert!(!legacy_escrow.has_both_tokens_pending_fees_layout());
+    assert_eq!(legacy_escrow.pending_both_tokens_fees(), (0, 0));
+
+    {
+        let escrow = LpEscrowState::from_bytes_mut(&mut escrow_buf.0).unwrap();
+        escrow.set_pending_both_tokens_fees(77, 88);
+    }
+    let upgraded_escrow = LpEscrowState::from_bytes(&escrow_buf.0).unwrap();
     assert_eq!(
-        LpEscrowState::from_bytes(&escrow_buf.0)
-            .unwrap()
-            .initial_locked_lp,
-        1_000_000
+        upgraded_escrow.flags,
+        LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES
     );
+    assert!(upgraded_escrow.has_both_tokens_pending_fees_layout());
+    assert_eq!(upgraded_escrow.pending_both_tokens_fees(), (77, 88));
 
     let mut badge_buf = AlignedBuf::<128>::zeroed();
     {

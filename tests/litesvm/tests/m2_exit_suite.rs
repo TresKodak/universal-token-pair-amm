@@ -3,9 +3,10 @@ use amm_abi::{
     DepositIx, ExcessLamportsSweptEvent, FeeClaimEvent, InitializeAmmConfigIx, InitializeIx,
     LockLpIx, LpEscrowState, LpLockEvent, PoolState, ProtocolError, SwapBaseInIx, SwapBaseOutIx,
     UnlockVestedLpIx, WithdrawIx, ZapEvent, ZapInIx, ZapOutIx,
-    CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED, EVENT_AUTHORITY_SEED, LP_ESCROW_SEED,
-    LP_ESCROW_VAULT_SEED, MINIMUM_LIQUIDITY, STATUS_DISABLE_DEPOSIT, STATUS_DISABLE_SWAP,
-    STATUS_DISABLE_WITHDRAW, STATUS_EMERGENCY_WITHDRAW_ONLY, ZERO_PUBKEY,
+    CONFIG_FLAG_LEGACY_SPL_PTOKEN_ENABLED, EVENT_AUTHORITY_SEED,
+    LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES, LP_ESCROW_SEED, LP_ESCROW_VAULT_SEED,
+    MINIMUM_LIQUIDITY, STATUS_DISABLE_DEPOSIT, STATUS_DISABLE_SWAP, STATUS_DISABLE_WITHDRAW,
+    STATUS_EMERGENCY_WITHDRAW_ONLY, ZERO_PUBKEY,
 };
 use amm_math::{
     calculate_initial_liquidity, calculate_net_received, effective_reserves, isqrt_u256,
@@ -3139,4 +3140,158 @@ fn m2_bullet_5_both_tokens_non_compounding_claim_locked_fee() {
         read_token_amount(&sur_fx.svm, &sur_vault),
         sur_locked + surplus_lp
     );
+
+    // 6. Legacy e877901 BothTokens format (flags == 0, non-zero locked_sqrt_k_principal)
+    //    upgrades lazily without crediting legacy principal as unpaid fees.
+    let mut leg_fx = M2PoolFixture::new_token_pair(
+        None,
+        None,
+        40_000,
+        120_000,
+        80_000,
+        1_000,
+        0, // BothTokens
+        0,
+        1_000_000_000,
+        1_000_000_000,
+    );
+    let leg_ben = Keypair::new();
+    leg_fx
+        .svm
+        .airdrop(&leg_ben.pubkey(), 2 * LAMPORTS_PER_SOL)
+        .unwrap();
+    let leg_ben_lp = create_ata_and_fund(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &leg_ben.pubkey(),
+        &leg_fx.lp_mint,
+        &SPL_TOKEN_ID,
+        None,
+        0,
+        9,
+    );
+    let leg_locked = 500_000_000u64;
+    let leg_start = leg_fx.svm.get_sysvar::<Clock>().unix_timestamp;
+    let (_leg_fm, leg_nft, leg_escrow, leg_vault, _) = leg_fx.lock_lp_as_payer(
+        &SPL_TOKEN_ID,
+        LockLpIx::new(
+            1,
+            leg_locked,
+            leg_start + 100,
+            leg_start + 1_000,
+            leg_ben.pubkey().to_bytes(),
+        ),
+    );
+    assert_eq!(
+        read_lp_escrow_state(&leg_fx.svm, &leg_escrow).flags,
+        LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES
+    );
+    // Serialize back to e877901 format (`flags = 0`, `locked_sqrt_k_principal = 500_000_000`).
+    {
+        let mut acc = leg_fx.svm.get_account(&leg_escrow).unwrap();
+        acc.data[140..144].copy_from_slice(&0u32.to_le_bytes());
+        acc.data[192..208].copy_from_slice(&500_000_000u128.to_le_bytes());
+        leg_fx.svm.set_account(leg_escrow, acc).unwrap();
+    }
+    let leg_rec_0 = create_spl_account(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &leg_fx.mint_0,
+        &leg_fx.payer.pubkey(),
+    );
+    let leg_rec_1 = create_spl_account(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &leg_fx.mint_1,
+        &leg_fx.payer.pubkey(),
+    );
+
+    let pre_leg_pool = read_pool_state(&leg_fx.svm, &leg_fx.pool_state);
+    assert_custom_err(
+        send_tx_expect_err(
+            &mut leg_fx.svm,
+            &leg_fx.payer,
+            &[],
+            &[build_claim_locked_fee_ix(
+                &leg_fx.payer.pubkey(),
+                &leg_nft,
+                &leg_fx.pool_state,
+                &leg_escrow,
+                &leg_vault,
+                &pre_leg_pool,
+                &leg_rec_0.pubkey(),
+                &leg_rec_1.pubkey(),
+                u64::MAX,
+            )],
+        ),
+        ProtocolError::ZeroClaimableLockedFees,
+    );
+
+    send_tx(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &[],
+        &[build_swap_base_in_ix(
+            &leg_fx.payer.pubkey(),
+            &leg_fx.pool_state,
+            &leg_fx.creator_0,
+            &leg_fx.creator_1,
+            true,
+            &pre_leg_pool,
+            None,
+            SwapBaseInIx::new(500_000_000, 1, 0, 0, 0),
+        )],
+    );
+    let post_swap_leg_pool = read_pool_state(&leg_fx.svm, &leg_fx.pool_state);
+    let exp_leg_0 = expected_both_tokens_fee(
+        post_swap_leg_pool.fee_growth_global_0_x64.to_u128(),
+        0,
+        leg_locked,
+    );
+    assert!(exp_leg_0 > 0);
+
+    set_clock_timestamp(&mut leg_fx.svm, leg_start + 500);
+    send_tx(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &[&leg_ben],
+        &[build_unlock_vested_lp_ix(
+            &leg_ben.pubkey(),
+            &leg_fx.pool_state,
+            &leg_escrow,
+            &leg_vault,
+            &leg_ben_lp,
+            &leg_fx.lp_mint,
+            u64::MAX,
+        )],
+    );
+    assert_eq!(read_token_amount(&leg_fx.svm, &leg_ben_lp), leg_locked / 2);
+    let leg_after_unlock = read_lp_escrow_state(&leg_fx.svm, &leg_escrow);
+    assert_eq!(
+        leg_after_unlock.flags,
+        LP_ESCROW_FLAG_BOTH_TOKENS_PENDING_FEES
+    );
+    assert_eq!(leg_after_unlock.pending_both_tokens_fees(), (exp_leg_0, 0));
+
+    send_tx(
+        &mut leg_fx.svm,
+        &leg_fx.payer,
+        &[],
+        &[build_claim_locked_fee_ix(
+            &leg_fx.payer.pubkey(),
+            &leg_nft,
+            &leg_fx.pool_state,
+            &leg_escrow,
+            &leg_vault,
+            &post_swap_leg_pool,
+            &leg_rec_0.pubkey(),
+            &leg_rec_1.pubkey(),
+            u64::MAX,
+        )],
+    );
+    assert_eq!(
+        read_token_amount(&leg_fx.svm, &leg_rec_0.pubkey()),
+        exp_leg_0
+    );
+    assert_eq!(read_token_amount(&leg_fx.svm, &leg_rec_1.pubkey()), 0);
 }
