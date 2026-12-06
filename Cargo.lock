@@ -1541,6 +1541,28 @@ dependencies = [
 [[package]]
 name = "jupiter-amm"
 version = "0.1.0"
+dependencies = [
+ "amm-abi",
+ "amm-math",
+ "bs58",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "litesvm",
+ "sha2 0.10.9",
+ "solana-account",
+ "solana-address 2.9.0",
+ "solana-clock",
+ "solana-instruction",
+ "solana-instruction-error",
+ "solana-keypair",
+ "solana-message",
+ "solana-rent",
+ "solana-signer",
+ "solana-transaction",
+ "solana-transaction-error",
+ "universal-amm",
+ "universal-amm-litesvm-tests",
+]
 
 [[package]]
 name = "k256"
