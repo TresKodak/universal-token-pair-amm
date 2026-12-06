@@ -12,6 +12,7 @@ crate-type = ["cdylib", "lib"]
 [features]
 default = []
 no-entrypoint = []
+idl-build = []
 
 [dependencies]
 amm-abi = { path = "../../crates/amm-abi" }

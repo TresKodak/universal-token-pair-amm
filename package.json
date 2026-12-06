@@ -15,10 +15,15 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
+    "generate:sdk": "node scripts/generate-sdk.mjs",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm test --workspaces"
   },
   "devDependencies": {
+    "@codama/nodes": "1.11.0",
+    "@codama/renderers-js": "2.9.1",
+    "@codama/renderers-rust": "3.2.0",
+    "@codama/visitors-core": "1.11.0",
     "@types/node": "22.15.21",
     "typescript": "5.8.3"
   }

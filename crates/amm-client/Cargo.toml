@@ -1,0 +1,47 @@
+[package]
+name = "amm-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.86"
+publish = false
+description = "Codama-generated Rust client and off-chain pre-flight/v0/v1 SDK for Universal AMM & LP Escrow"
+
+[features]
+default = []
+fetch = []
+anchor = []
+anchor-idl-build = []
+serde = []
+
+[dependencies]
+amm-abi = { path = "../amm-abi" }
+amm-math = { path = "../amm-math" }
+borsh = "=1.8.1"
+num-derive = "=0.4.2"
+num-traits = "=0.2.19"
+solana-account-info = "=3.2.0"
+solana-address = { version = "=2.9.0", features = ["borsh", "curve25519"] }
+solana-compute-budget-interface = "=3.0.0"
+solana-cpi = "=3.1.0"
+solana-hash = "=3.1.0"
+solana-instruction = { workspace = true }
+solana-message = { version = "=3.0.1", features = ["bincode"] }
+solana-program-error = "=3.0.1"
+thiserror = "=2.0.21"
+
+[dev-dependencies]
+litesvm = { workspace = true }
+lp-escrow = { path = "../../programs/lp-escrow", features = ["no-entrypoint"] }
+solana-account = "=3.4.0"
+solana-clock = "=3.0.1"
+solana-instruction-error = { workspace = true }
+solana-keypair = { workspace = true }
+solana-native-token = { workspace = true }
+solana-rent = "=3.1.0"
+solana-signer = { workspace = true }
+solana-system-interface = { version = "=3.0.0", features = ["bincode"] }
+solana-transaction = { workspace = true }
+solana-transaction-error = { workspace = true }
+universal-amm = { path = "../../programs/universal-amm", features = ["no-entrypoint"] }

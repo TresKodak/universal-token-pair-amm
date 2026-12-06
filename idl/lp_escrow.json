@@ -1,0 +1,818 @@
+{
+  "version": "0.1.0",
+  "name": "lp_escrow",
+  "instructions": [
+    {
+      "name": "lockLp",
+      "accounts": [
+        {
+          "name": "locker",
+          "isMut": true,
+          "isSigner": true,
+          "desc": "LP owner and rent payer"
+        },
+        {
+          "name": "poolState",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Target PoolState account"
+        },
+        {
+          "name": "lpEscrow",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "New LpEscrowState PDA"
+        },
+        {
+          "name": "feeKeyMint",
+          "isMut": true,
+          "isSigner": true,
+          "desc": "Fresh 1-of-1 Fee Key NFT mint signer"
+        },
+        {
+          "name": "feeKeyTokenAccount",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Locker Fee Key NFT destination token account"
+        },
+        {
+          "name": "userLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Locker LP source account"
+        },
+        {
+          "name": "escrowLpVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Escrow LP vault PDA (ImmutableOwner)"
+        },
+        {
+          "name": "lpMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "LP token program (SPL Token)"
+        },
+        {
+          "name": "nftTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Fee Key NFT token program"
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Solana System Program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "lockMode",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        },
+        {
+          "name": "lpAmount",
+          "type": "u64"
+        },
+        {
+          "name": "cliffTimestamp",
+          "type": "i64"
+        },
+        {
+          "name": "endTimestamp",
+          "type": "i64"
+        },
+        {
+          "name": "vestingBeneficiary",
+          "type": "publicKey"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 7
+      },
+      "docs": [
+        "0 = Permanent, 1 = CliffLinearVesting"
+      ]
+    },
+    {
+      "name": "claimLockedFee",
+      "accounts": [
+        {
+          "name": "feeKeyHolder",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Current Fee Key NFT holder signer"
+        },
+        {
+          "name": "feeKeyTokenAccount",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Fee Key NFT token account (amount == 1)"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpEscrow",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "LpEscrowState PDA"
+        },
+        {
+          "name": "escrowLpVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Escrow LP vault PDA"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "recipientToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Fee recipient token_0 account"
+        },
+        {
+          "name": "recipientToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Fee recipient token_1 account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm Self-CPI event authority PDA"
+        },
+        {
+          "name": "universalAmmProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              5
+            ]
+          }
+        },
+        {
+          "name": "maxLpFeeShares",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 8
+      },
+      "docs": [
+        "Trailing TransferHook extra accounts for token_0"
+      ]
+    },
+    {
+      "name": "unlockVestedLp",
+      "accounts": [
+        {
+          "name": "vestingBeneficiary",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Vesting beneficiary signer"
+        },
+        {
+          "name": "poolState",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpEscrow",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "LpEscrowState PDA"
+        },
+        {
+          "name": "escrowLpVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Escrow LP vault PDA"
+        },
+        {
+          "name": "beneficiaryLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Beneficiary LP destination account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "LP token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              7
+            ]
+          }
+        },
+        {
+          "name": "maxUnlockLp",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 9
+      },
+      "docs": [
+        "Explicit zero alignment padding"
+      ]
+    },
+    {
+      "name": "collectExcessLamports",
+      "accounts": [
+        {
+          "name": "opsAuthority",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "AmmConfig ops_authority signer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "AmmConfig PDA"
+        },
+        {
+          "name": "recipient",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "amm_config.fund_fee_recipient treasury account"
+        },
+        {
+          "name": "poolState",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Associated PoolState account"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "targetAccount",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Target LpEscrowState PDA"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Unused token program slot"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "lp-escrow program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "accountShape",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 10
+      },
+      "docs": [
+        "Must equal 0 (ProgramState)"
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "LpEscrowState",
+      "discriminator": [
+        148,
+        10,
+        77,
+        68,
+        238,
+        75,
+        64,
+        141
+      ],
+      "size": 256,
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "poolState",
+            "type": "publicKey"
+          },
+          {
+            "name": "feeKeyMint",
+            "type": "publicKey"
+          },
+          {
+            "name": "escrowLpVault",
+            "type": "publicKey"
+          },
+          {
+            "name": "vestingBeneficiary",
+            "type": "publicKey"
+          },
+          {
+            "name": "lockMode",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vaultBump",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "flags",
+            "type": "u32"
+          },
+          {
+            "name": "initialLockedLp",
+            "type": "u64"
+          },
+          {
+            "name": "currentLockedLp",
+            "type": "u64"
+          },
+          {
+            "name": "unlockedVestedLp",
+            "type": "u64"
+          },
+          {
+            "name": "startTimestamp",
+            "type": "i64"
+          },
+          {
+            "name": "cliffTimestamp",
+            "type": "i64"
+          },
+          {
+            "name": "endTimestamp",
+            "type": "i64"
+          },
+          {
+            "name": "lockedSqrtKPrincipal",
+            "type": "u128"
+          },
+          {
+            "name": "feeGrowthCheckpoint0X64",
+            "type": "u128"
+          },
+          {
+            "name": "feeGrowthCheckpoint1X64",
+            "type": "u128"
+          },
+          {
+            "name": "claimedFeesToken0",
+            "type": "u64"
+          },
+          {
+            "name": "claimedFeesToken1",
+            "type": "u64"
+          }
+        ]
+      },
+      "docs": [
+        "sha256('account:LpEscrowState')[0..8]"
+      ]
+    }
+  ],
+  "types": [],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "InvalidInstructionDiscriminant",
+      "msg": "Unknown instruction tag or malformed payload length."
+    },
+    {
+      "code": 6001,
+      "name": "InvalidAccountDiscriminator",
+      "msg": "Account `data[0..8]` does not match expected `sha256('account:<Name>')[0..8]`."
+    },
+    {
+      "code": 6002,
+      "name": "InvalidAccountOwner",
+      "msg": "Account owner does not match expected program ID."
+    },
+    {
+      "code": 6003,
+      "name": "InvalidPdaDerivation",
+      "msg": "Derived PDA address or bump does not match supplied account."
+    },
+    {
+      "code": 6004,
+      "name": "IdenticalTokenMints",
+      "msg": "`token_0_mint == token_1_mint`."
+    },
+    {
+      "code": 6005,
+      "name": "NonCanonicalMintOrder",
+      "msg": "`token_0_mint > token_1_mint` (violates canonical raw byte-order sorting)."
+    },
+    {
+      "code": 6006,
+      "name": "OpenTimeTooFarInFuture",
+      "msg": "`open_time > Clock::unix_timestamp + 2_592_000` (> 30 days)."
+    },
+    {
+      "code": 6007,
+      "name": "PoolNotYetOpen",
+      "msg": "`Clock::unix_timestamp < pool.open_time`."
+    },
+    {
+      "code": 6008,
+      "name": "MissingPoolKeypairSignature",
+      "msg": "`addressing_mode == 1` (`RandomKeypair`) without `pool_state.is_signer() == true`."
+    },
+    {
+      "code": 6009,
+      "name": "UnauthorizedEventEmission",
+      "msg": "`emit_cpi!` entrypoint called without `event_authority` PDA signature."
+    },
+    {
+      "code": 6010,
+      "name": "UnauthorizedAuthority",
+      "msg": "Signer does not match required `ops_authority`, `emergency_pause_authority`, or beneficiary."
+    },
+    {
+      "code": 6011,
+      "name": "PoolCreationDisabledOnConfig",
+      "msg": "`amm_config.disable_create_pool != 0` or unsupported `curve_type`."
+    },
+    {
+      "code": 6012,
+      "name": "InvalidPoolStatusBits",
+      "msg": "Reserved status bits set (`status & 0xF0 != 0`) or Ops attempted `STATUS_DISABLE_WITHDRAW` (`0x02`)."
+    },
+    {
+      "code": 6013,
+      "name": "PoolDepositsDisabled",
+      "msg": "`status` blocks deposits (`(status & 0x09) != 0`)."
+    },
+    {
+      "code": 6014,
+      "name": "PoolWithdrawalsDisabled",
+      "msg": "`status` blocks withdrawals (`(status & 0x02) != 0 && (status & 0x08) == 0`)."
+    },
+    {
+      "code": 6015,
+      "name": "PoolSwapsDisabled",
+      "msg": "`status` blocks swaps (`(status & 0x0C) != 0`)."
+    },
+    {
+      "code": 6016,
+      "name": "PoolEmergencyModeActive",
+      "msg": "`STATUS_EMERGENCY_WITHDRAW_ONLY` (`0x08`) active; only sovereign exits permitted."
+    },
+    {
+      "code": 6017,
+      "name": "InvalidFeeRateConfiguration",
+      "msg": "Fee rate exceeds protocol bounds (`trade_fee_rate > 40_000`, `creator_fee_rate > default`, etc.)."
+    },
+    {
+      "code": 6018,
+      "name": "PoolNotEmptyForCleanup",
+      "msg": "`CleanupUnactivatedPool` called on pool with non-zero liquidity, vault balance, or unexpired grace period."
+    },
+    {
+      "code": 6020,
+      "name": "InitLpAmountTooLess",
+      "msg": "Initial `floor(sqrt(a_0 * a_1)) < 100` or `<= MINIMUM_LIQUIDITY` (`1_000`)."
+    },
+    {
+      "code": 6021,
+      "name": "ZeroAmount",
+      "msg": "Input, output, or LP share amount equals `0` after fees/rounding."
+    },
+    {
+      "code": 6022,
+      "name": "MathOverflow",
+      "msg": "Checked `u64`/`u128`/`u256` addition, multiplication, or cast overflowed."
+    },
+    {
+      "code": 6023,
+      "name": "DivisionByZero",
+      "msg": "Zero denominator in `mul_div_floor`, `mul_div_ceil`, or empty reserve."
+    },
+    {
+      "code": 6024,
+      "name": "FeeAccountingUnderflow",
+      "msg": "`checked_sub` underflow on `vault_balance - protocol_fees - fund_fees - creator_fees` or LP supply."
+    },
+    {
+      "code": 6025,
+      "name": "InsufficientReserves",
+      "msg": "Requested `SwapBaseOut` or `Withdraw` exceeds effective pool reserve."
+    },
+    {
+      "code": 6026,
+      "name": "SlippageExceeded",
+      "msg": "Actual `net_out < minimum_amount_out` or `gross_in > maximum_amount_in`."
+    },
+    {
+      "code": 6027,
+      "name": "InvariantViolation",
+      "msg": "Post-swap `k_after < k_before` or post-instruction reserve invariant failed."
+    },
+    {
+      "code": 6028,
+      "name": "VaultSolvencyViolation",
+      "msg": "Raw `token_vault.amount < pool.vault_0_or_1_amount` (e.g., external `PermanentDelegate` sweep detected)."
+    },
+    {
+      "code": 6029,
+      "name": "TransferFeeCalculationOverflow",
+      "msg": "Inverse or forward `TransferFeeConfig` arithmetic exceeded `u64::MAX`."
+    },
+    {
+      "code": 6040,
+      "name": "MintNonTransferable",
+      "msg": "Tier-3 hard block: mint carries `NonTransferable` (`ext = 9`)."
+    },
+    {
+      "code": 6041,
+      "name": "MintConfidentialUnsupported",
+      "msg": "Tier-3 hard block: mint carries confidential transfer/mint-burn extension (`ext = 4, 16, 24`)."
+    },
+    {
+      "code": 6042,
+      "name": "InvalidTokenProgram",
+      "msg": "Tier-3 hard block: mint or vault owner is neither `spl_token::ID` nor `spl_token_2022::ID`."
+    },
+    {
+      "code": 6043,
+      "name": "UnapprovedTransferHook",
+      "msg": "Tier-2 block: active/updatable `TransferHook` lacks active `VerifiedHookRegistryEntry` or sandbox opt-in."
+    },
+    {
+      "code": 6044,
+      "name": "MissingSupportMintBadge",
+      "msg": "Tier-2B mint missing `SupportMintBadge` PDA."
+    },
+    {
+      "code": 6045,
+      "name": "RevokedSupportMintBadge",
+      "msg": "`SupportMintBadge.status != 1` or extension bit not covered in `approved_extensions_mask`."
+    },
+    {
+      "code": 6046,
+      "name": "VaultFrozenOrUnthawed",
+      "msg": "`DefaultAccountState::Frozen` mint lacks freeze authority or pool vault is not thawed (`Initialized`)."
+    },
+    {
+      "code": 6047,
+      "name": "MintCurrentlyPaused",
+      "msg": "`PausableConfig.paused == true` on mint."
+    },
+    {
+      "code": 6048,
+      "name": "ConflictingUiMultiplierExtensions",
+      "msg": "Both `InterestBearingConfig` (`ext = 10`) and `ScaledUiAmount` (`ext = 25`) present on one mint."
+    },
+    {
+      "code": 6049,
+      "name": "UnsupportedMintExtension",
+      "msg": "Fail-closed firewall encountered an unrecognized Token-2022 TLV `ExtensionType`."
+    },
+    {
+      "code": 6050,
+      "name": "MissingTransferHookExtraAccounts",
+      "msg": "Active `TransferHook` mint invoked without required `ExtraAccountMetaList` accounts."
+    },
+    {
+      "code": 6051,
+      "name": "InvalidTransferHookAccountOrder",
+      "msg": "Remaining accounts slice lengths or hook program / validate-state PDA order invalid."
+    },
+    {
+      "code": 6052,
+      "name": "VirtualZapDisabledOnHookPool",
+      "msg": "In-program virtual `ZapIn`/`ZapOut` invoked on a pool with an active `TransferHook`."
+    },
+    {
+      "code": 6053,
+      "name": "ReentrancyDetected",
+      "msg": "`PoolState.reentrancy_lock == 1` on instruction entry (reentrant CPI blocked)."
+    },
+    {
+      "code": 6054,
+      "name": "CpiDepthExceeded",
+      "msg": "Remaining Solana CPI call stack depth insufficient for `TransferHook` execution."
+    },
+    {
+      "code": 6055,
+      "name": "VaultImmutableOwnerMissing",
+      "msg": "Token-2022 pool or escrow vault lacks `ImmutableOwner` extension (`ext = 7`)."
+    },
+    {
+      "code": 6070,
+      "name": "LockIsPermanent",
+      "msg": "`UnlockVestedLp` invoked on `LpEscrowState` with `lock_mode == 0` (`Permanent`)."
+    },
+    {
+      "code": 6071,
+      "name": "VestingCliffNotReached",
+      "msg": "`Clock::unix_timestamp < lp_escrow.cliff_timestamp` or zero newly vested LP shares."
+    },
+    {
+      "code": 6072,
+      "name": "InvalidVestingSchedule",
+      "msg": "`cliff_timestamp < start_timestamp`, `end_timestamp < cliff_timestamp`, or missing `vesting_beneficiary`."
+    },
+    {
+      "code": 6073,
+      "name": "InvalidFeeKeyNftHolder",
+      "msg": "Caller does not hold `amount == 1` of `lp_escrow.fee_key_mint`."
+    },
+    {
+      "code": 6074,
+      "name": "TightRangePermanentLockForbidden",
+      "msg": "Permanent lock attempted on a non-full-range Bounded/CLMM position."
+    },
+    {
+      "code": 6075,
+      "name": "ZeroClaimableLockedFees",
+      "msg": "Accrued locked LP swap fees round to `0` at current reserve checkpoint."
+    },
+    {
+      "code": 6076,
+      "name": "NativeVaultRequiresSyncUnwrap",
+      "msg": "`CollectExcessLamports` Shape `1` (`WithdrawExcessLamports`) called on native `wSOL` vault instead of Shape `2`."
+    },
+    {
+      "code": 6077,
+      "name": "PostSweepRentInvariantFailed",
+      "msg": "Swept account post-instruction lamports fell below dynamic `Rent::get()?.minimum_balance(data_len)`."
+    }
+  ],
+  "metadata": {
+    "origin": "shank",
+    "address": "uxoYS2qKTfguztsasvcLZErPtytdAm89moeG87MFZvH",
+    "binaryVersion": "0.1.0"
+  }
+}

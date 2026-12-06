@@ -1,0 +1,2518 @@
+{
+  "version": "0.1.0",
+  "name": "universal_amm",
+  "instructions": [
+    {
+      "name": "initialize",
+      "accounts": [
+        {
+          "name": "creator",
+          "isMut": true,
+          "isSigner": true,
+          "desc": "Pool creator and rent payer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Fee-tier AmmConfig PDA"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "isOptionalSigner": true,
+          "desc": "PoolState account (signer when addressingMode == 1)"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Canonical lower mint (token_0 < token_1)"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Canonical higher mint"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint PDA"
+        },
+        {
+          "name": "creatorToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Creator token_0 source account"
+        },
+        {
+          "name": "creatorToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Creator token_1 source account"
+        },
+        {
+          "name": "creatorLpAta",
+          "isMut": true,
+          "isSigner": false,
+          "isOptionalSigner": true,
+          "desc": "Creator LP destination account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault PDA"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault PDA"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "SPL Token or Token-2022 program for token_0"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "SPL Token or Token-2022 program for token_1"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program for LP mint"
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Solana System Program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "curveType",
+          "type": "u8"
+        },
+        {
+          "name": "addressingMode",
+          "type": "u8"
+        },
+        {
+          "name": "feeCollectionMode",
+          "type": "u8"
+        },
+        {
+          "name": "enableTwap",
+          "type": "u8"
+        },
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "sandboxedHookOptIn",
+          "type": "u8"
+        },
+        {
+          "name": "poolNonce",
+          "type": "u16"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              2
+            ]
+          }
+        },
+        {
+          "name": "creatorFeeRate",
+          "type": "u32"
+        },
+        {
+          "name": "initAmount0",
+          "type": "u64"
+        },
+        {
+          "name": "initAmount1",
+          "type": "u64"
+        },
+        {
+          "name": "openTime",
+          "type": "i64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 0
+      },
+      "docs": [
+        "0 = CPMM"
+      ]
+    },
+    {
+      "name": "deposit",
+      "accounts": [
+        {
+          "name": "depositor",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "LP depositor signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "userToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User token_0 source account"
+        },
+        {
+          "name": "userToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User token_1 source account"
+        },
+        {
+          "name": "userLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User LP destination account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              5
+            ]
+          }
+        },
+        {
+          "name": "lpTokenAmount",
+          "type": "u64"
+        },
+        {
+          "name": "maximumToken0Amount",
+          "type": "u64"
+        },
+        {
+          "name": "maximumToken1Amount",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 1
+      },
+      "docs": [
+        "Trailing TransferHook extra accounts for token_0"
+      ]
+    },
+    {
+      "name": "withdraw",
+      "accounts": [
+        {
+          "name": "withdrawer",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "LP owner signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "userToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User token_0 destination account"
+        },
+        {
+          "name": "userToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User token_1 destination account"
+        },
+        {
+          "name": "userLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User LP source account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              5
+            ]
+          }
+        },
+        {
+          "name": "lpTokenAmount",
+          "type": "u64"
+        },
+        {
+          "name": "minimumToken0Amount",
+          "type": "u64"
+        },
+        {
+          "name": "minimumToken1Amount",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 2
+      },
+      "docs": [
+        "Trailing TransferHook extra accounts for token_0"
+      ]
+    },
+    {
+      "name": "swapBaseIn",
+      "accounts": [
+        {
+          "name": "payer",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Trader or CpiGuard delegate signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "userInputToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User input token account"
+        },
+        {
+          "name": "userOutputToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User output token account"
+        },
+        {
+          "name": "inputVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool input token vault"
+        },
+        {
+          "name": "outputVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool output token vault"
+        },
+        {
+          "name": "inputTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Input token program"
+        },
+        {
+          "name": "outputTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Output token program"
+        },
+        {
+          "name": "inputTokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Input token mint"
+        },
+        {
+          "name": "outputTokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Output token mint"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hasReferral",
+          "type": "u8"
+        },
+        {
+          "name": "hookInAccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hookOutAccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              4
+            ]
+          }
+        },
+        {
+          "name": "amountIn",
+          "type": "u64"
+        },
+        {
+          "name": "minimumAmountOut",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 3
+      },
+      "docs": [
+        "1 if optional referral token account follows fixed accounts"
+      ]
+    },
+    {
+      "name": "swapBaseOut",
+      "accounts": [
+        {
+          "name": "payer",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Trader or CpiGuard delegate signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "userInputToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User input token account"
+        },
+        {
+          "name": "userOutputToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User output token account"
+        },
+        {
+          "name": "inputVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool input token vault"
+        },
+        {
+          "name": "outputVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool output token vault"
+        },
+        {
+          "name": "inputTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Input token program"
+        },
+        {
+          "name": "outputTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Output token program"
+        },
+        {
+          "name": "inputTokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Input token mint"
+        },
+        {
+          "name": "outputTokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Output token mint"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hasReferral",
+          "type": "u8"
+        },
+        {
+          "name": "hookInAccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hookOutAccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              4
+            ]
+          }
+        },
+        {
+          "name": "maximumAmountIn",
+          "type": "u64"
+        },
+        {
+          "name": "amountOut",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 4
+      },
+      "docs": [
+        "1 if optional referral token account follows fixed accounts"
+      ]
+    },
+    {
+      "name": "zapIn",
+      "accounts": [
+        {
+          "name": "user",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Zap depositor signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "userToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User input token account"
+        },
+        {
+          "name": "userLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User LP destination account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "tokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Supplied token mint"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Supplied token program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "inputSide",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        },
+        {
+          "name": "amountIn",
+          "type": "u64"
+        },
+        {
+          "name": "minimumLpOut",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 5
+      },
+      "docs": [
+        "0 = Token0, 1 = Token1"
+      ]
+    },
+    {
+      "name": "zapOut",
+      "accounts": [
+        {
+          "name": "user",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Zap withdrawer signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "userToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User output token destination account"
+        },
+        {
+          "name": "userLpToken",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "User LP source account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "tokenMint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Desired output token mint"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Desired output token program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "outputSide",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        },
+        {
+          "name": "lpTokenAmount",
+          "type": "u64"
+        },
+        {
+          "name": "minimumAmountOut",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 6
+      },
+      "docs": [
+        "0 = Token0, 1 = Token1"
+      ]
+    },
+    {
+      "name": "claimLockedFee",
+      "accounts": [
+        {
+          "name": "feeKeyHolder",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Fee Key NFT holder signer"
+        },
+        {
+          "name": "feeKeyTokenAccount",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Holder Fee Key NFT token account"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "lpEscrow",
+          "isMut": true,
+          "isSigner": true,
+          "desc": "LpEscrowState PDA signer (via lp-escrow CPI)"
+        },
+        {
+          "name": "escrowLpVault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Escrow LP vault account"
+        },
+        {
+          "name": "lpMint",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool LP mint"
+        },
+        {
+          "name": "recipientToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Recipient token_0 account"
+        },
+        {
+          "name": "recipientToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Recipient token_1 account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "lpTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Legacy SPL Token program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              5
+            ]
+          }
+        },
+        {
+          "name": "maxLpFeeShares",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 8
+      },
+      "docs": [
+        "Trailing TransferHook extra accounts for token_0"
+      ]
+    },
+    {
+      "name": "collectExcessLamports",
+      "accounts": [
+        {
+          "name": "opsAuthority",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "AmmConfig ops_authority signer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "AmmConfig PDA"
+        },
+        {
+          "name": "recipient",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "amm_config.fund_fee_recipient treasury account"
+        },
+        {
+          "name": "poolState",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Associated PoolState account"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "targetAccount",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Target PoolState, AmmConfig, or Token Vault"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token program for Shape 1/2"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "accountShape",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 10
+      },
+      "docs": [
+        "0 = ProgramState, 1 = TokenVaultWithdrawExcess, 2 = WsolSyncUnwrap"
+      ]
+    },
+    {
+      "name": "updatePoolStatus",
+      "accounts": [
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Ops, emergency pause, or upgrade authority signer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "AmmConfig PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "newStatus",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              6
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 11
+      },
+      "docs": [
+        "New PoolState.status bitmask (0x00..=0x0F)"
+      ]
+    },
+    {
+      "name": "initializeAmmConfig",
+      "accounts": [
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": true,
+          "desc": "Upgrade authority or root ops_authority signer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "New AmmConfig PDA"
+        },
+        {
+          "name": "protocolFeeRecipient",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Protocol fee treasury owner"
+        },
+        {
+          "name": "fundFeeRecipient",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Fund fee & rent sweep treasury owner"
+        },
+        {
+          "name": "emergencyPauseAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Emergency guardian authority"
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Solana System Program"
+        },
+        {
+          "name": "governanceProof",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "ProgramData PDA or root AmmConfig[0] PDA"
+        },
+        {
+          "name": "opsAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Operations multisig address"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "disableCreatePool",
+          "type": "u8"
+        },
+        {
+          "name": "index",
+          "type": "u16"
+        },
+        {
+          "name": "tradeFeeRate",
+          "type": "u32"
+        },
+        {
+          "name": "protocolFeeRate",
+          "type": "u32"
+        },
+        {
+          "name": "fundFeeRate",
+          "type": "u32"
+        },
+        {
+          "name": "defaultCreatorFeeRate",
+          "type": "u32"
+        },
+        {
+          "name": "referralCarveoutRate",
+          "type": "u32"
+        },
+        {
+          "name": "curveSupportMask",
+          "type": "u32"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              4
+            ]
+          }
+        },
+        {
+          "name": "createPoolFeeLamports",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 12
+      },
+      "docs": [
+        "0 = enabled, 1 = disabled"
+      ]
+    },
+    {
+      "name": "collectProtocolAndFundFees",
+      "accounts": [
+        {
+          "name": "opsAuthority",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "AmmConfig ops_authority signer"
+        },
+        {
+          "name": "ammConfig",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "AmmConfig PDA"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "protocolRecipientToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Protocol recipient canonical token_0 ATA"
+        },
+        {
+          "name": "protocolRecipientToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Protocol recipient canonical token_1 ATA"
+        },
+        {
+          "name": "fundRecipientToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Fund recipient canonical token_0 ATA"
+        },
+        {
+          "name": "fundRecipientToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Fund recipient canonical token_1 ATA"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "claimTarget",
+          "type": "u8"
+        },
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              4
+            ]
+          }
+        },
+        {
+          "name": "maxAmount0",
+          "type": "u64"
+        },
+        {
+          "name": "maxAmount1",
+          "type": "u64"
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 13
+      },
+      "docs": [
+        "0 = Both, 1 = ProtocolOnly, 2 = FundOnly"
+      ]
+    },
+    {
+      "name": "collectCreatorFeePermissionless",
+      "accounts": [
+        {
+          "name": "crank",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Permissionless crank signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "PoolState account"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool token_1 vault"
+        },
+        {
+          "name": "creatorToken0",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool creator canonical token_0 ATA"
+        },
+        {
+          "name": "creatorToken1",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Pool creator canonical token_1 ATA"
+        },
+        {
+          "name": "token0Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 mint"
+        },
+        {
+          "name": "token1Mint",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 mint"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "hook0AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "hook1AccountsLen",
+          "type": "u8"
+        },
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              5
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 14
+      },
+      "docs": [
+        "Trailing TransferHook extra accounts for token_0"
+      ]
+    },
+    {
+      "name": "cleanupUnactivatedPool",
+      "accounts": [
+        {
+          "name": "caller",
+          "isMut": false,
+          "isSigner": true,
+          "desc": "Caller signer"
+        },
+        {
+          "name": "poolAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Pool authority PDA"
+        },
+        {
+          "name": "poolState",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Unactivated PoolState account"
+        },
+        {
+          "name": "poolCreatorRecipient",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "pool_state.pool_creator lamport recipient"
+        },
+        {
+          "name": "token0Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Empty token_0 vault"
+        },
+        {
+          "name": "token1Vault",
+          "isMut": true,
+          "isSigner": false,
+          "desc": "Empty token_1 vault"
+        },
+        {
+          "name": "token0Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_0 program"
+        },
+        {
+          "name": "token1Program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Token_1 program"
+        },
+        {
+          "name": "eventAuthority",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "Self-CPI event authority PDA"
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false,
+          "desc": "universal-amm program ID"
+        }
+      ],
+      "args": [
+        {
+          "name": "padding",
+          "type": {
+            "array": [
+              "u8",
+              7
+            ]
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 15
+      },
+      "docs": [
+        "Explicit zero alignment padding"
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "PoolState",
+      "discriminator": [
+        247,
+        237,
+        227,
+        245,
+        215,
+        195,
+        222,
+        70
+      ],
+      "size": 512,
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "ammConfig",
+            "type": "publicKey"
+          },
+          {
+            "name": "poolCreator",
+            "type": "publicKey"
+          },
+          {
+            "name": "token0Mint",
+            "type": "publicKey"
+          },
+          {
+            "name": "token1Mint",
+            "type": "publicKey"
+          },
+          {
+            "name": "token0Vault",
+            "type": "publicKey"
+          },
+          {
+            "name": "token1Vault",
+            "type": "publicKey"
+          },
+          {
+            "name": "lpMint",
+            "type": "publicKey"
+          },
+          {
+            "name": "token0Program",
+            "type": "publicKey"
+          },
+          {
+            "name": "token1Program",
+            "type": "publicKey"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "curveType",
+            "type": "u8"
+          },
+          {
+            "name": "addressingMode",
+            "type": "u8"
+          },
+          {
+            "name": "poolBump",
+            "type": "u8"
+          },
+          {
+            "name": "authorityBump",
+            "type": "u8"
+          },
+          {
+            "name": "mint0Decimals",
+            "type": "u8"
+          },
+          {
+            "name": "mint1Decimals",
+            "type": "u8"
+          },
+          {
+            "name": "lpDecimals",
+            "type": "u8"
+          },
+          {
+            "name": "tokenProgramFlags",
+            "type": "u8"
+          },
+          {
+            "name": "feeMode",
+            "type": "u8"
+          },
+          {
+            "name": "feeCollectionMode",
+            "type": "u8"
+          },
+          {
+            "name": "hasTwap",
+            "type": "u8"
+          },
+          {
+            "name": "reentrancyLock",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "poolNonce",
+            "type": "u16"
+          },
+          {
+            "name": "tradeFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "protocolFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "fundFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "creatorFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "referralCarveoutRate",
+            "type": "u32"
+          },
+          {
+            "name": "compoundingRate",
+            "type": "u32"
+          },
+          {
+            "name": "lpSupply",
+            "type": "u64"
+          },
+          {
+            "name": "vault0Amount",
+            "type": "u64"
+          },
+          {
+            "name": "vault1Amount",
+            "type": "u64"
+          },
+          {
+            "name": "protocolFeesToken0",
+            "type": "u64"
+          },
+          {
+            "name": "protocolFeesToken1",
+            "type": "u64"
+          },
+          {
+            "name": "fundFeesToken0",
+            "type": "u64"
+          },
+          {
+            "name": "fundFeesToken1",
+            "type": "u64"
+          },
+          {
+            "name": "creatorFeesToken0",
+            "type": "u64"
+          },
+          {
+            "name": "creatorFeesToken1",
+            "type": "u64"
+          },
+          {
+            "name": "openTime",
+            "type": "i64"
+          },
+          {
+            "name": "createdAt",
+            "type": "i64"
+          },
+          {
+            "name": "lastUpdateSlot",
+            "type": "u64"
+          },
+          {
+            "name": "feeGrowthGlobal0X64",
+            "type": "u128"
+          },
+          {
+            "name": "feeGrowthGlobal1X64",
+            "type": "u128"
+          },
+          {
+            "name": "cumulativeVolume0",
+            "type": "u128"
+          },
+          {
+            "name": "cumulativeVolume1",
+            "type": "u128"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          }
+        ]
+      },
+      "docs": [
+        "sha256('account:PoolState')[0..8]"
+      ]
+    },
+    {
+      "name": "AmmConfig",
+      "discriminator": [
+        218,
+        244,
+        33,
+        104,
+        203,
+        203,
+        43,
+        111
+      ],
+      "size": 256,
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "index",
+            "type": "u16"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "disableCreatePool",
+            "type": "u8"
+          },
+          {
+            "name": "versionAndFlags",
+            "type": "u32"
+          },
+          {
+            "name": "tradeFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "protocolFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "fundFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "defaultCreatorFeeRate",
+            "type": "u32"
+          },
+          {
+            "name": "referralCarveoutRate",
+            "type": "u32"
+          },
+          {
+            "name": "curveSupportMask",
+            "type": "u32"
+          },
+          {
+            "name": "createPoolFeeLamports",
+            "type": "u64"
+          },
+          {
+            "name": "opsAuthority",
+            "type": "publicKey"
+          },
+          {
+            "name": "protocolFeeRecipient",
+            "type": "publicKey"
+          },
+          {
+            "name": "fundFeeRecipient",
+            "type": "publicKey"
+          },
+          {
+            "name": "emergencyPauseAuthority",
+            "type": "publicKey"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u64",
+                10
+              ]
+            }
+          }
+        ]
+      },
+      "docs": [
+        "sha256('account:AmmConfig')[0..8]"
+      ]
+    },
+    {
+      "name": "SupportMintBadge",
+      "discriminator": [
+        248,
+        139,
+        188,
+        39,
+        51,
+        124,
+        178,
+        94
+      ],
+      "size": 128,
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "mint",
+            "type": "publicKey"
+          },
+          {
+            "name": "approvedBy",
+            "type": "publicKey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "riskTier",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "approvedExtensionsMask",
+            "type": "u32"
+          },
+          {
+            "name": "approvedAt",
+            "type": "i64"
+          },
+          {
+            "name": "updatedAt",
+            "type": "i64"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u64",
+                4
+              ]
+            }
+          }
+        ]
+      },
+      "docs": [
+        "sha256('account:SupportMintBadge')[0..8]"
+      ]
+    },
+    {
+      "name": "VerifiedHookRegistryEntry",
+      "discriminator": [
+        8,
+        82,
+        236,
+        53,
+        218,
+        80,
+        145,
+        149
+      ],
+      "size": 128,
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "discriminator",
+            "type": {
+              "array": [
+                "u8",
+                8
+              ]
+            }
+          },
+          {
+            "name": "hookProgramId",
+            "type": "publicKey"
+          },
+          {
+            "name": "approvedBy",
+            "type": "publicKey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "allowDefaultRouting",
+            "type": "u8"
+          },
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "maxHookCuBudget",
+            "type": "u32"
+          },
+          {
+            "name": "maxExtraAccounts",
+            "type": "u32"
+          },
+          {
+            "name": "flags",
+            "type": "u32"
+          },
+          {
+            "name": "approvedAt",
+            "type": "i64"
+          },
+          {
+            "name": "updatedAt",
+            "type": "i64"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u64",
+                3
+              ]
+            }
+          }
+        ]
+      },
+      "docs": [
+        "sha256('account:VerifiedHookRegistryEntry')[0..8]"
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "TwapObservation",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "blockTimestamp",
+            "type": "i64"
+          },
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "tickCumulative",
+            "type": "i128"
+          }
+        ]
+      },
+      "docs": [
+        "Checkpoint timestamp"
+      ]
+    },
+    {
+      "name": "TwapExtension",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "observationIndex",
+            "type": "u16"
+          },
+          {
+            "name": "observationCardinality",
+            "type": "u16"
+          },
+          {
+            "name": "maxTickDeltaPerSlot",
+            "type": "u32"
+          },
+          {
+            "name": "minObservationIntervalSec",
+            "type": "u32"
+          },
+          {
+            "name": "lastTruncatedTick",
+            "type": "i32"
+          },
+          {
+            "name": "lastObservationTimestamp",
+            "type": "i64"
+          },
+          {
+            "name": "lastObservationSlot",
+            "type": "u64"
+          },
+          {
+            "name": "lastSqrtPriceX64",
+            "type": "u128"
+          },
+          {
+            "name": "cumulativeTickAccumulator",
+            "type": "i128"
+          },
+          {
+            "name": "cumulativeLiquidityX64",
+            "type": "u128"
+          },
+          {
+            "name": "twapReserved",
+            "type": {
+              "array": [
+                "u64",
+                6
+              ]
+            }
+          },
+          {
+            "name": "observations",
+            "type": {
+              "array": [
+                {
+                  "defined": "TwapObservation"
+                },
+                16
+              ]
+            }
+          }
+        ]
+      },
+      "docs": [
+        "Ring buffer write cursor"
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "InvalidInstructionDiscriminant",
+      "msg": "Unknown instruction tag or malformed payload length."
+    },
+    {
+      "code": 6001,
+      "name": "InvalidAccountDiscriminator",
+      "msg": "Account `data[0..8]` does not match expected `sha256('account:<Name>')[0..8]`."
+    },
+    {
+      "code": 6002,
+      "name": "InvalidAccountOwner",
+      "msg": "Account owner does not match expected program ID."
+    },
+    {
+      "code": 6003,
+      "name": "InvalidPdaDerivation",
+      "msg": "Derived PDA address or bump does not match supplied account."
+    },
+    {
+      "code": 6004,
+      "name": "IdenticalTokenMints",
+      "msg": "`token_0_mint == token_1_mint`."
+    },
+    {
+      "code": 6005,
+      "name": "NonCanonicalMintOrder",
+      "msg": "`token_0_mint > token_1_mint` (violates canonical raw byte-order sorting)."
+    },
+    {
+      "code": 6006,
+      "name": "OpenTimeTooFarInFuture",
+      "msg": "`open_time > Clock::unix_timestamp + 2_592_000` (> 30 days)."
+    },
+    {
+      "code": 6007,
+      "name": "PoolNotYetOpen",
+      "msg": "`Clock::unix_timestamp < pool.open_time`."
+    },
+    {
+      "code": 6008,
+      "name": "MissingPoolKeypairSignature",
+      "msg": "`addressing_mode == 1` (`RandomKeypair`) without `pool_state.is_signer() == true`."
+    },
+    {
+      "code": 6009,
+      "name": "UnauthorizedEventEmission",
+      "msg": "`emit_cpi!` entrypoint called without `event_authority` PDA signature."
+    },
+    {
+      "code": 6010,
+      "name": "UnauthorizedAuthority",
+      "msg": "Signer does not match required `ops_authority`, `emergency_pause_authority`, or beneficiary."
+    },
+    {
+      "code": 6011,
+      "name": "PoolCreationDisabledOnConfig",
+      "msg": "`amm_config.disable_create_pool != 0` or unsupported `curve_type`."
+    },
+    {
+      "code": 6012,
+      "name": "InvalidPoolStatusBits",
+      "msg": "Reserved status bits set (`status & 0xF0 != 0`) or Ops attempted `STATUS_DISABLE_WITHDRAW` (`0x02`)."
+    },
+    {
+      "code": 6013,
+      "name": "PoolDepositsDisabled",
+      "msg": "`status` blocks deposits (`(status & 0x09) != 0`)."
+    },
+    {
+      "code": 6014,
+      "name": "PoolWithdrawalsDisabled",
+      "msg": "`status` blocks withdrawals (`(status & 0x02) != 0 && (status & 0x08) == 0`)."
+    },
+    {
+      "code": 6015,
+      "name": "PoolSwapsDisabled",
+      "msg": "`status` blocks swaps (`(status & 0x0C) != 0`)."
+    },
+    {
+      "code": 6016,
+      "name": "PoolEmergencyModeActive",
+      "msg": "`STATUS_EMERGENCY_WITHDRAW_ONLY` (`0x08`) active; only sovereign exits permitted."
+    },
+    {
+      "code": 6017,
+      "name": "InvalidFeeRateConfiguration",
+      "msg": "Fee rate exceeds protocol bounds (`trade_fee_rate > 40_000`, `creator_fee_rate > default`, etc.)."
+    },
+    {
+      "code": 6018,
+      "name": "PoolNotEmptyForCleanup",
+      "msg": "`CleanupUnactivatedPool` called on pool with non-zero liquidity, vault balance, or unexpired grace period."
+    },
+    {
+      "code": 6020,
+      "name": "InitLpAmountTooLess",
+      "msg": "Initial `floor(sqrt(a_0 * a_1)) < 100` or `<= MINIMUM_LIQUIDITY` (`1_000`)."
+    },
+    {
+      "code": 6021,
+      "name": "ZeroAmount",
+      "msg": "Input, output, or LP share amount equals `0` after fees/rounding."
+    },
+    {
+      "code": 6022,
+      "name": "MathOverflow",
+      "msg": "Checked `u64`/`u128`/`u256` addition, multiplication, or cast overflowed."
+    },
+    {
+      "code": 6023,
+      "name": "DivisionByZero",
+      "msg": "Zero denominator in `mul_div_floor`, `mul_div_ceil`, or empty reserve."
+    },
+    {
+      "code": 6024,
+      "name": "FeeAccountingUnderflow",
+      "msg": "`checked_sub` underflow on `vault_balance - protocol_fees - fund_fees - creator_fees` or LP supply."
+    },
+    {
+      "code": 6025,
+      "name": "InsufficientReserves",
+      "msg": "Requested `SwapBaseOut` or `Withdraw` exceeds effective pool reserve."
+    },
+    {
+      "code": 6026,
+      "name": "SlippageExceeded",
+      "msg": "Actual `net_out < minimum_amount_out` or `gross_in > maximum_amount_in`."
+    },
+    {
+      "code": 6027,
+      "name": "InvariantViolation",
+      "msg": "Post-swap `k_after < k_before` or post-instruction reserve invariant failed."
+    },
+    {
+      "code": 6028,
+      "name": "VaultSolvencyViolation",
+      "msg": "Raw `token_vault.amount < pool.vault_0_or_1_amount` (e.g., external `PermanentDelegate` sweep detected)."
+    },
+    {
+      "code": 6029,
+      "name": "TransferFeeCalculationOverflow",
+      "msg": "Inverse or forward `TransferFeeConfig` arithmetic exceeded `u64::MAX`."
+    },
+    {
+      "code": 6040,
+      "name": "MintNonTransferable",
+      "msg": "Tier-3 hard block: mint carries `NonTransferable` (`ext = 9`)."
+    },
+    {
+      "code": 6041,
+      "name": "MintConfidentialUnsupported",
+      "msg": "Tier-3 hard block: mint carries confidential transfer/mint-burn extension (`ext = 4, 16, 24`)."
+    },
+    {
+      "code": 6042,
+      "name": "InvalidTokenProgram",
+      "msg": "Tier-3 hard block: mint or vault owner is neither `spl_token::ID` nor `spl_token_2022::ID`."
+    },
+    {
+      "code": 6043,
+      "name": "UnapprovedTransferHook",
+      "msg": "Tier-2 block: active/updatable `TransferHook` lacks active `VerifiedHookRegistryEntry` or sandbox opt-in."
+    },
+    {
+      "code": 6044,
+      "name": "MissingSupportMintBadge",
+      "msg": "Tier-2B mint missing `SupportMintBadge` PDA."
+    },
+    {
+      "code": 6045,
+      "name": "RevokedSupportMintBadge",
+      "msg": "`SupportMintBadge.status != 1` or extension bit not covered in `approved_extensions_mask`."
+    },
+    {
+      "code": 6046,
+      "name": "VaultFrozenOrUnthawed",
+      "msg": "`DefaultAccountState::Frozen` mint lacks freeze authority or pool vault is not thawed (`Initialized`)."
+    },
+    {
+      "code": 6047,
+      "name": "MintCurrentlyPaused",
+      "msg": "`PausableConfig.paused == true` on mint."
+    },
+    {
+      "code": 6048,
+      "name": "ConflictingUiMultiplierExtensions",
+      "msg": "Both `InterestBearingConfig` (`ext = 10`) and `ScaledUiAmount` (`ext = 25`) present on one mint."
+    },
+    {
+      "code": 6049,
+      "name": "UnsupportedMintExtension",
+      "msg": "Fail-closed firewall encountered an unrecognized Token-2022 TLV `ExtensionType`."
+    },
+    {
+      "code": 6050,
+      "name": "MissingTransferHookExtraAccounts",
+      "msg": "Active `TransferHook` mint invoked without required `ExtraAccountMetaList` accounts."
+    },
+    {
+      "code": 6051,
+      "name": "InvalidTransferHookAccountOrder",
+      "msg": "Remaining accounts slice lengths or hook program / validate-state PDA order invalid."
+    },
+    {
+      "code": 6052,
+      "name": "VirtualZapDisabledOnHookPool",
+      "msg": "In-program virtual `ZapIn`/`ZapOut` invoked on a pool with an active `TransferHook`."
+    },
+    {
+      "code": 6053,
+      "name": "ReentrancyDetected",
+      "msg": "`PoolState.reentrancy_lock == 1` on instruction entry (reentrant CPI blocked)."
+    },
+    {
+      "code": 6054,
+      "name": "CpiDepthExceeded",
+      "msg": "Remaining Solana CPI call stack depth insufficient for `TransferHook` execution."
+    },
+    {
+      "code": 6055,
+      "name": "VaultImmutableOwnerMissing",
+      "msg": "Token-2022 pool or escrow vault lacks `ImmutableOwner` extension (`ext = 7`)."
+    },
+    {
+      "code": 6070,
+      "name": "LockIsPermanent",
+      "msg": "`UnlockVestedLp` invoked on `LpEscrowState` with `lock_mode == 0` (`Permanent`)."
+    },
+    {
+      "code": 6071,
+      "name": "VestingCliffNotReached",
+      "msg": "`Clock::unix_timestamp < lp_escrow.cliff_timestamp` or zero newly vested LP shares."
+    },
+    {
+      "code": 6072,
+      "name": "InvalidVestingSchedule",
+      "msg": "`cliff_timestamp < start_timestamp`, `end_timestamp < cliff_timestamp`, or missing `vesting_beneficiary`."
+    },
+    {
+      "code": 6073,
+      "name": "InvalidFeeKeyNftHolder",
+      "msg": "Caller does not hold `amount == 1` of `lp_escrow.fee_key_mint`."
+    },
+    {
+      "code": 6074,
+      "name": "TightRangePermanentLockForbidden",
+      "msg": "Permanent lock attempted on a non-full-range Bounded/CLMM position."
+    },
+    {
+      "code": 6075,
+      "name": "ZeroClaimableLockedFees",
+      "msg": "Accrued locked LP swap fees round to `0` at current reserve checkpoint."
+    },
+    {
+      "code": 6076,
+      "name": "NativeVaultRequiresSyncUnwrap",
+      "msg": "`CollectExcessLamports` Shape `1` (`WithdrawExcessLamports`) called on native `wSOL` vault instead of Shape `2`."
+    },
+    {
+      "code": 6077,
+      "name": "PostSweepRentInvariantFailed",
+      "msg": "Swept account post-instruction lamports fell below dynamic `Rent::get()?.minimum_balance(data_len)`."
+    }
+  ],
+  "metadata": {
+    "origin": "shank",
+    "address": "uxqLM7VQu3JRtf42ChYq1Y6VqSjwxBKVGwWWozwSHg4",
+    "binaryVersion": "0.1.0"
+  }
+}

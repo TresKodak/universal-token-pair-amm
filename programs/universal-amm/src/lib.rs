@@ -18,6 +18,8 @@ pub mod entrypoint;
 pub mod error;
 pub mod events;
 pub mod firewall;
+#[cfg(feature = "idl-build")]
+pub mod idl;
 pub mod instructions;
 pub mod state;
 

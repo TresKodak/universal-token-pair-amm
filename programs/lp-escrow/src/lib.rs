@@ -15,6 +15,8 @@ extern crate std;
 pub mod cpi;
 pub mod error;
 pub mod events;
+#[cfg(feature = "idl-build")]
+pub mod idl;
 pub mod instructions;
 pub mod vesting;
 

@@ -9,6 +9,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && node --test dist/index.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/index.test.js dist/sdk.e2e.test.js"
+  },
+  "dependencies": {
+    "@solana/kit": "8.6.0"
   }
 }
