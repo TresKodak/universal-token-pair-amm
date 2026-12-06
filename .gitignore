@@ -4,19 +4,8 @@
 **/node_modules/
 /.DS_Store
 *.env
-!.env.example
 *.keypair.json
 test-ledger/
 .anchor/
 dist/
-.next/
-
 /.worktrees/
-
-# Internal documentation, roadmap, architecture specs, and ops (keep only README.md public)
-*.md
-!README.md
-*.pdf
-/docs/
-/ops/
-/scripts/verify-traceability.mjs

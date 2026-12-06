@@ -1,17 +1,15 @@
 {
-  "name": "universal-pair-monorepo",
+  "name": "universal-pair-protocol",
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Universal Solana Token-Pairing Protocol TypeScript SDK, Anti-Wash Indexer, Proxy API, and Pair Wizard Web App",
+  "description": "Universal Solana Token-Pairing Protocol — Pinocchio AMM, Shank IDLs, Codama @solana/kit SDK, Jupiter Adapter, and Sovereign CLI",
   "engines": {
     "node": ">=22.0.0",
     "npm": ">=10.0.0"
   },
   "workspaces": [
-    "packages/*",
-    "services/*",
-    "apps/*"
+    "packages/*"
   ],
   "scripts": {
     "build": "npm run build --workspaces",

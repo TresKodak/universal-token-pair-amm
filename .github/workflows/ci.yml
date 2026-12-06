@@ -48,9 +48,6 @@ jobs:
             const manifests = [
               "package.json",
               "packages/sdk/package.json",
-              "services/indexer/package.json",
-              "services/api/package.json",
-              "apps/web/package.json",
             ];
             const fields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
             const exactSemver = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -143,7 +140,7 @@ jobs:
         run: cargo test --workspace --locked
 
   typescript-workspaces:
-    name: TypeScript SDK, Indexer, API & Web Workspaces
+    name: TypeScript SDK & IDL Codegen
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -157,6 +154,11 @@ jobs:
 
       - name: Clean install locked workspace dependencies
         run: npm ci
+
+      - name: Verify deterministic Shank/Codama IDL & SDK generation (zero drift)
+        run: |
+          npm run generate:sdk
+          git diff --exit-code
 
       - name: Typecheck all workspaces
         run: npm run typecheck
