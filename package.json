@@ -15,7 +15,9 @@
     "build": "npm run build --workspaces",
     "generate:sdk": "node scripts/generate-sdk.mjs",
     "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "test:idl-drift": "node scripts/test-idl-drift.mjs",
+    "test:e2e:litesvm": "npm run build && node --test packages/sdk/dist/sdk.litesvm.e2e.test.js"
   },
   "devDependencies": {
     "@codama/nodes": "1.11.0",

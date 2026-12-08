@@ -1,8 +1,11 @@
-//! Feature-gated (`idl-build`) Shank IDL annotations and canonical metadata shims
-//! for `programs/lp-escrow` (`TRE-29`).
+//! Feature-gated (`idl-build`) Shank-compatible IDL specification tables and compile-time
+//! ABI invariants for `programs/lp-escrow` (`TRE-29`).
 //!
+//! Consumed by `scripts/generate-sdk.mjs` (a deterministic Shank-compatible IDL & Codama
+//! generator cross-checked against compiled `crates/amm-abi` — not `shank-cli` proc-macro
+//! extraction) and verified by `crates/amm-client/tests/idl_abi_parity.rs`.
 //! Never compiled into default SBF builds (`cargo-build-sbf`), preserving `#![no_std]`,
-//! `rust-version = "1.79"`, and zero external dependencies.
+//! `rust-version = "1.79"`, and zero proc-macro/external dependencies.
 
 use amm_abi::{
     ClaimLockedFeeIx, CollectExcessLamportsIx, ExcessLamportsSweptEvent, FeeClaimEvent, LockLpIx,

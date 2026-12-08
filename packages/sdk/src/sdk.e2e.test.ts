@@ -727,3 +727,167 @@ test("Mandatory MemoTransfer, CpiGuard, and v0/v1 compute budget transaction bui
   assert.equal(txV1.maxByteSize, SOLANA_TX_V1_MAX_BYTES);
   assert.equal(txV1.maxAccounts, SOLANA_TX_V1_MAX_ACCOUNTS);
 });
+
+test("Mixed CpiGuard Deposit authorizes ALL legs, rejects missing decimals, and guards pre-open distinct delegates", async () => {
+  const { token0Mint: m0, token1Mint: m1 } = sortMintAddressesCanonical(
+    ADDR_MINT_A,
+    ADDR_MINT_B,
+  );
+  const [[v0], [v1], [lpMint]] = await Promise.all([
+    derivePoolVaultPda(ADDR_POOL, m0),
+    derivePoolVaultPda(ADDR_POOL, m1),
+    deriveLpMintPda(ADDR_POOL),
+  ]);
+
+  const cpiGuardAcc = {
+    data: makeT22TokenAccount({ cpiGuard: true }),
+    ownerProgram: SPL_TOKEN_2022_PROGRAM_ID,
+  };
+  const splAcc = {
+    data: new Uint8Array(165),
+    ownerProgram: SPL_TOKEN_PROGRAM_ID,
+  };
+
+  // (a) token_0 guarded T22 (decimals 6) + token_1 SPL (decimals 8)
+  const mixed0 = await buildDepositInstructions({
+    depositor: ADDR_USER,
+    poolState: ADDR_POOL,
+    lpMint,
+    userToken0: ADDR_USER,
+    userToken1: ADDR_REFERRAL,
+    userLpToken: ADDR_POOL,
+    token0Vault: v0,
+    token1Vault: v1,
+    token0Mint: m0,
+    token1Mint: m1,
+    token0Program: SPL_TOKEN_2022_PROGRAM_ID,
+    token1Program: SPL_TOKEN_PROGRAM_ID,
+    mint0Decimals: 6,
+    mint1Decimals: 8,
+    lpTokenAmount: 100n,
+    maximumToken0Amount: 200n,
+    maximumToken1Amount: 300n,
+    userToken0State: cpiGuardAcc,
+    userToken1State: splAcc,
+    cpiGuardDelegate: ADDR_CREATOR,
+  });
+  assert.equal(mixed0.length, 5);
+  assert.equal(mixed0[0]!.programAddress, SPL_TOKEN_2022_PROGRAM_ID);
+  assert.equal(mixed0[0]!.data![0], 13);
+  assert.equal(mixed0[0]!.data![9], 6);
+  assert.equal(mixed0[1]!.programAddress, SPL_TOKEN_PROGRAM_ID);
+  assert.equal(mixed0[1]!.data![0], 13);
+  assert.equal(mixed0[1]!.data![9], 8);
+  assert.equal(mixed0[2]!.programAddress, UNIVERSAL_AMM_PROGRAM_ADDRESS);
+  assert.equal(mixed0[2]!.accounts![0]!.address, ADDR_CREATOR);
+  assert.equal(mixed0[3]!.programAddress, SPL_TOKEN_2022_PROGRAM_ID);
+  assert.equal(mixed0[3]!.data![0], 5);
+  assert.equal(mixed0[4]!.programAddress, SPL_TOKEN_PROGRAM_ID);
+  assert.equal(mixed0[4]!.data![0], 5);
+
+  // (b) Only userToken1State passed (guarded), userToken0State omitted (SPL) -> still approves & revokes BOTH!
+  const mixed1Only = await buildDepositInstructions({
+    depositor: ADDR_USER,
+    poolState: ADDR_POOL,
+    lpMint,
+    userToken0: ADDR_USER,
+    userToken1: ADDR_REFERRAL,
+    userLpToken: ADDR_POOL,
+    token0Vault: v0,
+    token1Vault: v1,
+    token0Mint: m0,
+    token1Mint: m1,
+    token0Program: SPL_TOKEN_PROGRAM_ID,
+    token1Program: SPL_TOKEN_2022_PROGRAM_ID,
+    mint0Decimals: 8,
+    mint1Decimals: 6,
+    lpTokenAmount: 100n,
+    maximumToken0Amount: 200n,
+    maximumToken1Amount: 300n,
+    userToken1State: cpiGuardAcc,
+    cpiGuardDelegate: ADDR_CREATOR,
+  });
+  assert.equal(mixed1Only.length, 5);
+  assert.equal(mixed1Only[0]!.programAddress, SPL_TOKEN_PROGRAM_ID);
+  assert.equal(mixed1Only[0]!.data![9], 8);
+  assert.equal(mixed1Only[1]!.programAddress, SPL_TOKEN_2022_PROGRAM_ID);
+  assert.equal(mixed1Only[1]!.data![9], 6);
+
+  // Zero legs guarded -> preserves single instruction even without decimals
+  const unguarded = await buildDepositInstructions({
+    depositor: ADDR_USER,
+    poolState: ADDR_POOL,
+    lpMint,
+    userToken0: ADDR_USER,
+    userToken1: ADDR_REFERRAL,
+    userLpToken: ADDR_POOL,
+    token0Vault: v0,
+    token1Vault: v1,
+    token0Mint: m0,
+    token1Mint: m1,
+    token0Program: SPL_TOKEN_PROGRAM_ID,
+    token1Program: SPL_TOKEN_PROGRAM_ID,
+    lpTokenAmount: 100n,
+    maximumToken0Amount: 200n,
+    maximumToken1Amount: 300n,
+    userToken0State: splAcc,
+    cpiGuardDelegate: ADDR_CREATOR,
+  });
+  assert.equal(unguarded.length, 1);
+  assert.equal(unguarded[0]!.accounts![0]!.address, ADDR_USER);
+
+  // Missing mint decimals when CpiGuard triggers -> explicit error (no silent fallback to 9)
+  await assert.rejects(
+    () =>
+      buildDepositInstructions({
+        depositor: ADDR_USER,
+        poolState: ADDR_POOL,
+        lpMint,
+        userToken0: ADDR_USER,
+        userToken1: ADDR_REFERRAL,
+        userLpToken: ADDR_POOL,
+        token0Vault: v0,
+        token1Vault: v1,
+        token0Mint: m0,
+        token1Mint: m1,
+        token0Program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1Program: SPL_TOKEN_PROGRAM_ID,
+        mint0Decimals: 6,
+        lpTokenAmount: 100n,
+        maximumToken0Amount: 200n,
+        maximumToken1Amount: 300n,
+        userToken0State: cpiGuardAcc,
+        cpiGuardDelegate: ADDR_CREATOR,
+      }),
+    /mint0Decimals and mint1Decimals/,
+  );
+
+  // Pre-open distinct delegate rejection -> explicit PoolNotYetOpen (6007) error
+  await assert.rejects(
+    () =>
+      buildDepositInstructions({
+        depositor: ADDR_USER,
+        poolState: ADDR_POOL,
+        lpMint,
+        userToken0: ADDR_USER,
+        userToken1: ADDR_REFERRAL,
+        userLpToken: ADDR_POOL,
+        token0Vault: v0,
+        token1Vault: v1,
+        token0Mint: m0,
+        token1Mint: m1,
+        token0Program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1Program: SPL_TOKEN_PROGRAM_ID,
+        mint0Decimals: 6,
+        mint1Decimals: 8,
+        lpTokenAmount: 100n,
+        maximumToken0Amount: 200n,
+        maximumToken1Amount: 300n,
+        poolOpenTime: 2_000_000_000n,
+        currentUnixTimestamp: 1_700_000_000n,
+        userToken0State: cpiGuardAcc,
+        cpiGuardDelegate: ADDR_CREATOR,
+      }),
+    /PoolNotYetOpen \(6007\)/,
+  );
+});

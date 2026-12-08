@@ -139,6 +139,29 @@ jobs:
       - name: Run workspace unit and LiteSVM SBF integration tests
         run: cargo test --workspace --locked
 
+      - name: Setup Node.js 22 for TypeScript LiteSVM E2E suite
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked npm workspace dependencies
+        run: npm ci
+
+      - name: Build TypeScript workspaces
+        run: npm run build
+
+      - name: Run TypeScript-driven LiteSVM SBF E2E suite
+        run: npm run test:e2e:litesvm
+
+      - name: Upload same-SHA universal_amm.so for jupiter-adapter-linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-amm-sbf-${{ github.sha }}
+          path: target/deploy/universal_amm.so
+          if-no-files-found: error
+          retention-days: 7
+
   typescript-workspaces:
     name: TypeScript SDK & IDL Codegen
     runs-on: ubuntu-latest
@@ -168,6 +191,77 @@ jobs:
 
       - name: Run workspace smoke & unit test suites
         run: npm test --workspaces
+
+      - name: Verify IDL vs compiled Rust ABI drift detection
+        run: npm run test:idl-drift
+
+  jupiter-adapter-linux:
+    name: Jupiter Adapter (jupiter-amm-interface =0.6.1) Linux LiteSVM Parity
+    runs-on: ubuntu-latest
+    needs: [supply-chain-audit, rust-sbf-litesvm]
+    defaults:
+      run:
+        working-directory: crates/jupiter-amm/jupiter-adapter
+    env:
+      RUSTUP_TOOLCHAIN: 1.93.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust 1.93.0 toolchain
+        uses: dtolnay/rust-toolchain@1.93.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache isolated adapter Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            crates/jupiter-amm/jupiter-adapter/target/
+          key: ${{ runner.os }}-jupiter-adapter-${{ hashFiles('crates/jupiter-amm/jupiter-adapter/Cargo.lock') }}
+
+      - name: Download same-SHA universal_amm.so from rust-sbf-litesvm
+        uses: actions/download-artifact@v4
+        with:
+          name: universal-amm-sbf-${{ github.sha }}
+          path: ${{ github.workspace }}/target/deploy
+
+      - name: Verify universal_amm.so artifact present
+        run: |
+          set -euo pipefail
+          test -s "${GITHUB_WORKSPACE}/target/deploy/universal_amm.so"
+          sha256sum "${GITHUB_WORKSPACE}/target/deploy/universal_amm.so"
+          echo "UNIVERSAL_AMM_SO=${GITHUB_WORKSPACE}/target/deploy/universal_amm.so" >> "$GITHUB_ENV"
+
+      - name: Verify adapter stays excluded from root workspace (Windows MSVC isolation)
+        working-directory: .
+        run: |
+          set -euo pipefail
+          grep -q '^\[workspace\]' crates/jupiter-amm/jupiter-adapter/Cargo.toml
+          if cargo metadata --no-deps --format-version 1 --locked | grep -q '"name":"universal-pair-jupiter-adapter"'; then
+            echo "::error::jupiter-adapter must remain excluded from the root Cargo workspace"
+            exit 1
+          fi
+
+      - name: Check adapter formatting
+        run: cargo fmt --check
+
+      - name: Clippy (all targets, locked, deny warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run jupiter-amm-interface =0.6.1 LiteSVM parity suite (>= 1,000 executed swaps)
+        run: cargo test --locked -- --nocapture
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Run cargo audit against adapter Cargo.lock
+        run: cargo audit --deny warnings
 
   solana-verify-reproducible:
     name: Reproducible solana-verify SBF Hash Gate

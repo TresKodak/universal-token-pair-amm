@@ -63,8 +63,12 @@ pub fn source_requires_cpi_guard_delegate(
     Ok(parse_token_account_extensions(account.data, account.owner_program)?.cpi_guard_enabled)
 }
 
-/// Wraps an AMM instruction with `ApproveChecked -> AMM CPI -> Revoke` whenever any user source
+/// Wraps an AMM instruction with `ApproveChecked -> AMM CPI -> Revoke` whenever ANY user source
 /// Token-2022 ATA has `CpiGuard` enabled (`REQ-FW-005`).
+///
+/// Whenever at least one leg has `CpiGuard` enabled, `ApproveChecked` and `Revoke` are emitted for
+/// ALL `legs` (guarded and unguarded alike) so the single delegate signer can authorize every
+/// source transfer inside the AMM CPI. When zero legs are guarded, returns `[build_amm_instruction(None)]`.
 pub fn wrap_with_cpi_guard_if_required<F>(
     legs: &[CpiGuardLeg<'_>],
     delegate: Address,
@@ -73,18 +77,18 @@ pub fn wrap_with_cpi_guard_if_required<F>(
 where
     F: FnOnce(Option<Address>) -> Result<Instruction, String>,
 {
-    let mut guarded = Vec::new();
+    let mut any_guarded = false;
     for leg in legs {
         if source_requires_cpi_guard_delegate(leg.source_account_state)? {
-            guarded.push(*leg);
+            any_guarded = true;
         }
     }
-    if guarded.is_empty() {
+    if !any_guarded {
         return Ok(vec![build_amm_instruction(None)?]);
     }
 
-    let mut out = Vec::with_capacity(guarded.len() * 2 + 1);
-    for leg in &guarded {
+    let mut out = Vec::with_capacity(legs.len() * 2 + 1);
+    for leg in legs {
         out.push(create_approve_checked_instruction(
             *leg.source_account_state.owner_program,
             leg.source_account,
@@ -96,7 +100,7 @@ where
         ));
     }
     out.push(build_amm_instruction(Some(delegate))?);
-    for leg in &guarded {
+    for leg in legs {
         out.push(create_revoke_instruction(
             *leg.source_account_state.owner_program,
             leg.source_account,

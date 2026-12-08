@@ -40,6 +40,7 @@ pub struct UniversalAmmCore {
     mint_1: ParsedMintState,
     vault_0_solvent: bool,
     vault_1_solvent: bool,
+    snapshot_ready: bool,
     hook_0_extra_accounts: Vec<BridgeAccountMeta>,
     hook_1_extra_accounts: Vec<BridgeAccountMeta>,
     memo_destinations: HashMap<RawKey, bool>,
@@ -107,8 +108,9 @@ impl UniversalAmmCore {
             clock_ref,
             mint_0,
             mint_1,
-            vault_0_solvent: true,
-            vault_1_solvent: true,
+            vault_0_solvent: false,
+            vault_1_solvent: false,
+            snapshot_ready: false,
             hook_0_extra_accounts: Vec::new(),
             hook_1_extra_accounts: Vec::new(),
             memo_destinations: HashMap::new(),
@@ -157,11 +159,16 @@ impl UniversalAmmCore {
             || self.mint_1.has_active_or_updatable_hook
     }
 
-    /// Fixed swap account count (`13`) plus any resolved dynamic `TransferHook` accounts,
+    /// Fixed swap account count (`13`), plus `1` conservative trailing `SPL_MEMO_PROGRAM_ID` slot
+    /// when either pool mint is Token-2022, plus any resolved dynamic `TransferHook` accounts,
     /// avoiding `jupiter-amm-interface`'s default `32`-account penalty.
     #[inline]
     pub fn get_accounts_len(&self) -> usize {
-        ACCOUNTS_LEN_SWAP_BASE + self.hook_0_extra_accounts.len() + self.hook_1_extra_accounts.len()
+        let memo_account = usize::from(self.mint_0.is_token_2022 || self.mint_1.is_token_2022);
+        ACCOUNTS_LEN_SWAP_BASE
+            + self.hook_0_extra_accounts.len()
+            + self.hook_1_extra_accounts.len()
+            + memo_account
     }
 
     /// Returns the exact account keys required by `update_from_accounts`:
@@ -197,6 +204,11 @@ impl UniversalAmmCore {
     where
         F: FnMut(&RawKey) -> Option<(&'a [u8], &'a RawKey)>,
     {
+        // Fail closed on any partial or failed refresh so stale cached state can never be quoted.
+        self.snapshot_ready = false;
+        self.vault_0_solvent = false;
+        self.vault_1_solvent = false;
+
         let (pool_data, pool_owner) =
             get_account(&self.key).ok_or(UniversalAmmError::MissingAccount(self.key))?;
         if pool_owner != &self.program_id {
@@ -280,6 +292,7 @@ impl UniversalAmmCore {
         self.mint_1 = mint_1;
         self.vault_0_solvent = raw_v0 >= pool.vault_0_amount;
         self.vault_1_solvent = raw_v1 >= pool.vault_1_amount;
+        self.snapshot_ready = true;
 
         Ok(())
     }
@@ -304,6 +317,9 @@ impl UniversalAmmCore {
     /// `clock_ref.unix_timestamp >= pool.open_time`, vault solvency, unlocked reentrancy, and
     /// active non-paused mints.
     pub fn is_active(&self) -> bool {
+        if !self.snapshot_ready {
+            return false;
+        }
         let status_ok = PoolStatus::from_raw(self.pool.status).is_ok_and(|s| s.can_swap());
         if !status_ok {
             return false;
@@ -455,6 +471,11 @@ impl UniversalAmmCore {
         &self,
         swap_params: &BridgeSwapParams,
     ) -> Result<BridgeSwapAndAccountMetas, UniversalAmmError> {
+        if !self.snapshot_ready {
+            return Err(UniversalAmmError::PoolInactive(
+                "pool snapshot not yet updated or last refresh failed",
+            ));
+        }
         let is_zero_to_one = if swap_params.source_mint == self.pool.token_0_mint
             && swap_params.destination_mint == self.pool.token_1_mint
         {
@@ -536,7 +557,10 @@ impl UniversalAmmCore {
                 hook_out_accounts.clone()
             };
 
-        let has_referral = u8::from(swap_params.referrer_token_account.is_some());
+        let has_nonzero_referral = swap_params
+            .referrer_token_account
+            .is_some_and(|k| k != ZERO_PUBKEY);
+        let has_referral = u8::from(has_nonzero_referral);
         let hook_in_len = u8::try_from(resolved_in_hook.len())
             .map_err(|_| UniversalAmmError::Protocol(amm_abi::ProtocolError::MathOverflow))?;
         let hook_out_len = u8::try_from(resolved_out_hook.len())
@@ -610,28 +634,39 @@ impl UniversalAmmCore {
             });
         }
 
+        let input_is_token_2022 = input_token_program == amm_abi::SPL_TOKEN_2022_PROGRAM_ID;
+        let output_is_token_2022 = output_token_program == amm_abi::SPL_TOKEN_2022_PROGRAM_ID;
+
+        // When `destination_requires_memo` is `None` (standard Jupiter path, unregistered
+        // destination, or account mutated on-chain after registration), conservatively treat it
+        // as `output_is_token_2022`. On-chain `swap.rs` allows trailing read-only
+        // `SPL_MEMO_PROGRAM_ID` unconditionally and emits `spl_memo` CPI only when the account
+        // actually requires incoming memos.
         let dest_memo = swap_params.destination_requires_memo.unwrap_or_else(|| {
-            self.memo_destinations
-                .get(&swap_params.destination_token_account)
-                .copied()
-                .unwrap_or(false)
+            output_is_token_2022
+                || self
+                    .memo_destinations
+                    .get(&swap_params.destination_token_account)
+                    .copied()
+                    .unwrap_or(false)
         });
-        let ref_memo = swap_params.referral_requires_memo.unwrap_or_else(|| {
-            swap_params
-                .referrer_token_account
-                .and_then(|k| self.memo_destinations.get(&k).copied())
-                .unwrap_or(false)
-        });
+        let ref_memo = if has_nonzero_referral {
+            swap_params.referral_requires_memo.unwrap_or_else(|| {
+                input_is_token_2022
+                    || swap_params
+                        .referrer_token_account
+                        .and_then(|k| self.memo_destinations.get(&k).copied())
+                        .unwrap_or(false)
+            })
+        } else {
+            false
+        };
         let memo_program_appended = dest_memo || ref_memo;
         if memo_program_appended {
             account_metas.push(BridgeAccountMeta::new_readonly(SPL_MEMO_PROGRAM_ID, false));
         }
 
-        let effective_has_referral = u8::from(
-            swap_params
-                .referrer_token_account
-                .is_some_and(|k| k != ZERO_PUBKEY),
-        );
+        let effective_has_referral = has_referral;
         let instruction_data = match swap_params.swap_mode {
             BridgeSwapMode::ExactIn => SwapBaseInIx::new(
                 swap_params.in_amount,
@@ -662,6 +697,11 @@ impl UniversalAmmCore {
     }
 
     fn ensure_active_for_quote(&self) -> Result<(), UniversalAmmError> {
+        if !self.snapshot_ready {
+            return Err(UniversalAmmError::PoolInactive(
+                "pool snapshot not yet updated or last refresh failed",
+            ));
+        }
         let status = PoolStatus::from_raw(self.pool.status)?;
         status.check_swap()?;
         if self.pool.reentrancy_lock != 0 {

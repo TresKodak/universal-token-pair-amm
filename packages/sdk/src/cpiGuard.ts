@@ -119,10 +119,13 @@ export function wrapWithCpiGuardIfRequired<TInstruction extends Instruction>(
     delegateAuthority: TransactionSigner | Address | null,
   ) => TInstruction,
 ): readonly Instruction[] {
-  const guardedLegs = legs.filter((leg) =>
-    sourceRequiresCpiGuardDelegate(leg.sourceAccountState),
-  );
-  if (guardedLegs.length === 0) {
+  let anyGuarded = false;
+  for (const leg of legs) {
+    if (sourceRequiresCpiGuardDelegate(leg.sourceAccountState)) {
+      anyGuarded = true;
+    }
+  }
+  if (!anyGuarded) {
     return [buildAmmInstruction(null)];
   }
 
@@ -130,7 +133,7 @@ export function wrapWithCpiGuardIfRequired<TInstruction extends Instruction>(
     ? delegate.address
     : delegate;
 
-  const approvals = guardedLegs.map((leg) =>
+  const approvals = legs.map((leg) =>
     createApproveCheckedInstruction({
       tokenProgram: leg.sourceAccountState.ownerProgram as Address,
       sourceAccount: leg.sourceAccount,
@@ -144,7 +147,7 @@ export function wrapWithCpiGuardIfRequired<TInstruction extends Instruction>(
 
   const ammIx = buildAmmInstruction(delegate);
 
-  const revokes = guardedLegs.map((leg) =>
+  const revokes = legs.map((leg) =>
     createRevokeInstruction({
       tokenProgram: leg.sourceAccountState.ownerProgram as Address,
       sourceAccount: leg.sourceAccount,

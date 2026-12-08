@@ -20,7 +20,11 @@ import {
   derivePoolAuthorityPda,
   derivePoolVaultPda,
 } from "./address.js";
-import { wrapWithCpiGuardIfRequired } from "./cpiGuard.js";
+import {
+  sourceRequiresCpiGuardDelegate,
+  wrapWithCpiGuardIfRequired,
+  type CpiGuardLeg,
+} from "./cpiGuard.js";
 import {
   getClaimLockedFeeInstruction,
   getCleanupUnactivatedPoolInstruction,
@@ -361,6 +365,8 @@ export async function buildSwapBaseOutInstructions(
   return [buildSingle(null)];
 }
 
+const EMPTY_SPL_TOKEN_ACCOUNT = new Uint8Array(165);
+
 export interface DepositSdkParams {
   readonly depositor: TransactionSigner | Address;
   readonly poolState: Address;
@@ -379,6 +385,8 @@ export interface DepositSdkParams {
   readonly lpTokenAmount: bigint;
   readonly maximumToken0Amount: bigint;
   readonly maximumToken1Amount: bigint;
+  readonly poolOpenTime?: bigint;
+  readonly currentUnixTimestamp?: bigint;
   readonly hook0ExtraAccounts?: readonly AccountMeta[];
   readonly hook1ExtraAccounts?: readonly AccountMeta[];
   readonly userToken0State?: TokenAccountStateInput;
@@ -434,28 +442,93 @@ export async function buildDepositInstructions(
     params.cpiGuardDelegate &&
     (params.userToken0State || params.userToken1State)
   ) {
-    const legs = [];
-    if (params.userToken0State) {
-      legs.push({
-        sourceAccount: params.userToken0,
-        sourceAccountState: params.userToken0State,
-        mint: params.token0Mint,
-        decimals: params.mint0Decimals ?? 9,
-        amount: params.maximumToken0Amount,
-        owner: params.depositor,
-      });
+    const leg0Guarded = params.userToken0State
+      ? sourceRequiresCpiGuardDelegate(params.userToken0State)
+      : false;
+    const leg1Guarded = params.userToken1State
+      ? sourceRequiresCpiGuardDelegate(params.userToken1State)
+      : false;
+
+    if (leg0Guarded || leg1Guarded) {
+      if (
+        params.mint0Decimals === undefined ||
+        params.mint1Decimals === undefined
+      ) {
+        throw new Error(
+          "mint0Decimals and mint1Decimals are required when CpiGuard delegation is enabled on deposit",
+        );
+      }
+      if (
+        !Number.isInteger(params.mint0Decimals) ||
+        params.mint0Decimals < 0 ||
+        params.mint0Decimals > 255 ||
+        !Number.isInteger(params.mint1Decimals) ||
+        params.mint1Decimals < 0 ||
+        params.mint1Decimals > 255
+      ) {
+        throw new Error(
+          `Invalid mint decimals (${params.mint0Decimals}, ${params.mint1Decimals}) for CpiGuard ApproveChecked`,
+        );
+      }
+      if (
+        params.poolOpenTime !== undefined &&
+        params.currentUnixTimestamp !== undefined
+      ) {
+        const delegateAddr = signerAddress(params.cpiGuardDelegate);
+        const depositorAddr = signerAddress(params.depositor);
+        if (
+          delegateAddr !== depositorAddr &&
+          params.currentUnixTimestamp < params.poolOpenTime
+        ) {
+          throw new Error(
+            `PoolNotYetOpen (6007): pre-open deposit (currentUnixTimestamp=${params.currentUnixTimestamp} < poolOpenTime=${params.poolOpenTime}) forbids non-creator delegate ${delegateAddr} != depositor ${depositorAddr}`,
+          );
+        }
+      }
+
+      const leg0State: TokenAccountStateInput = params.userToken0State
+        ? {
+            data: params.userToken0State.data,
+            ownerProgram: params.token0Program,
+          }
+        : {
+            data: EMPTY_SPL_TOKEN_ACCOUNT,
+            ownerProgram: params.token0Program,
+          };
+      const leg1State: TokenAccountStateInput = params.userToken1State
+        ? {
+            data: params.userToken1State.data,
+            ownerProgram: params.token1Program,
+          }
+        : {
+            data: EMPTY_SPL_TOKEN_ACCOUNT,
+            ownerProgram: params.token1Program,
+          };
+
+      const legs: readonly CpiGuardLeg[] = [
+        {
+          sourceAccount: params.userToken0,
+          sourceAccountState: leg0State,
+          mint: params.token0Mint,
+          decimals: params.mint0Decimals,
+          amount: params.maximumToken0Amount,
+          owner: params.depositor,
+        },
+        {
+          sourceAccount: params.userToken1,
+          sourceAccountState: leg1State,
+          mint: params.token1Mint,
+          decimals: params.mint1Decimals,
+          amount: params.maximumToken1Amount,
+          owner: params.depositor,
+        },
+      ];
+      return wrapWithCpiGuardIfRequired(
+        legs,
+        params.cpiGuardDelegate,
+        buildSingle,
+      );
     }
-    if (params.userToken1State) {
-      legs.push({
-        sourceAccount: params.userToken1,
-        sourceAccountState: params.userToken1State,
-        mint: params.token1Mint,
-        decimals: params.mint1Decimals ?? 9,
-        amount: params.maximumToken1Amount,
-        owner: params.depositor,
-      });
-    }
-    return wrapWithCpiGuardIfRequired(legs, params.cpiGuardDelegate, buildSingle);
   }
 
   return [buildSingle(null)];
