@@ -1439,13 +1439,22 @@ where
     F: FnOnce(&str) -> String,
 {
     let root = workspace_root();
-    let u_orig = fs::read_to_string(root.join("idl").join("universal_amm.json")).unwrap();
-    let e_orig = fs::read_to_string(root.join("idl").join("lp_escrow.json")).unwrap();
+    let u_orig = fs::read_to_string(root.join("idl").join("universal_amm.json"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let e_orig = fs::read_to_string(root.join("idl").join("lp_escrow.json"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let mutated = mutate_universal(&u_orig);
+    assert_ne!(
+        mutated, u_orig,
+        "mutation {tag} did not alter universal_amm.json"
+    );
     let dir = std::env::temp_dir().join(format!("tre29_idl_mut_{tag}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let u_path = dir.join("universal_amm.json");
     let e_path = dir.join("lp_escrow.json");
-    fs::write(&u_path, mutate_universal(&u_orig)).unwrap();
+    fs::write(&u_path, mutated).unwrap();
     fs::write(&e_path, e_orig).unwrap();
     let res = verify_both_idls_from_paths(&u_path, &e_path);
     let _ = fs::remove_dir_all(&dir);
