@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 /**
- * TRE-29 Deterministic Shank IDL Extractor & Codama (@solana/kit + Rust) SDK Generator.
+ * TRE-29 Deterministic Shank-Compatible IDL & Codama (@solana/kit + Rust) SDK Generator.
  *
- * Reads feature-gated (`idl-build`) Shank definitions in:
+ * Reads explicit `idl-build` specification tables (`INSTRUCTION_SPECS`, `ACCOUNT_SPECS`,
+ * `TYPE_SPECS`) in:
  *   - `programs/universal-amm/src/idl.rs`
  *   - `programs/lp-escrow/src/idl.rs`
- * Cross-checks discriminants, wire lengths, and error codes against `crates/amm-abi/src/*`,
- * emits canonical Shank IDL JSON under `idl/`, and renders Codama bindings into:
+ * Note: This is NOT `shank-cli` proc-macro extraction; it is a deterministic spec-table
+ * Shank-compatible IDL & Codama generator cross-checked against `crates/amm-abi/src/*`
+ * (preserving `#![no_std]` and MSRV `1.79` with zero proc-macro dependencies, and
+ * further verified against compiled Rust types by `crates/amm-client/tests/idl_abi_parity.rs`).
+ *
+ * Emits canonical Shank-format IDL JSON under `idl/`, and renders Codama bindings into:
  *   - `packages/sdk/src/generated/` (`@solana/kit` TypeScript)
  *   - `crates/amm-client/src/generated/` (Rust)
  *
@@ -582,6 +587,70 @@ function listFilesRecursive(dir) {
   return out;
 }
 
+function rustAbiFieldSize(ty) {
+  const clean = ty.trim();
+  if (clean === "PubkeyBytes" || clean === "pubkey") return 32;
+  if (clean === "u8" || clean === "i8" || clean === "bool") return 1;
+  if (clean === "u16" || clean === "i16") return 2;
+  if (clean === "u32" || clean === "i32") return 4;
+  if (clean === "u64" || clean === "i64") return 8;
+  if (clean === "u128" || clean === "i128" || clean === "U128Le" || clean === "I128Le") return 16;
+  const arr = clean.match(/^\[([A-Za-z0-9_]+)\s*;\s*(\d+)\]$/);
+  if (arr) {
+    return rustAbiFieldSize(arr[1]) * Number.parseInt(arr[2], 10);
+  }
+  throw new Error(`Unsupported Rust ABI field type in crates/amm-abi/src/instructions.rs: "${ty}"`);
+}
+
+function parseInstructionLenMap(abiInstructionsSrc) {
+  const structSizes = new Map();
+  const structRe = /pub\s+struct\s+([A-Za-z0-9_]+Ix)\s*\{/g;
+  for (const m of abiInstructionsSrc.matchAll(structRe)) {
+    const name = m[1];
+    const openBrace = abiInstructionsSrc.indexOf("{", m.index);
+    const block = stripBalancedBlock(abiInstructionsSrc, openBrace, "{", "}");
+    const body = block.slice(1, -1);
+    let total = 0;
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.replace(/\/\/.*$/, "").trim();
+      if (!line) continue;
+      const fieldMatch = line.match(/^pub\s+[a-z0-9_]+\s*:\s*([^,]+),$/);
+      if (!fieldMatch) {
+        throw new Error(`Unrecognized field in ${name}: "${line}"`);
+      }
+      total += rustAbiFieldSize(fieldMatch[1]);
+    }
+    structSizes.set(name, total);
+  }
+
+  const lenMap = new Map();
+  const implRe = /impl\s+([A-Za-z0-9_]+Ix)\s*\{/g;
+  for (const m of abiInstructionsSrc.matchAll(implRe)) {
+    const name = m[1];
+    const openBrace = abiInstructionsSrc.indexOf("{", m.index);
+    const block = stripBalancedBlock(abiInstructionsSrc, openBrace, "{", "}");
+    const lenMatch = block.match(/pub\s+const\s+LEN\s*:\s*usize\s*=\s*(\d+)\s*;/);
+    if (!lenMatch) continue;
+    const declaredLen = Number.parseInt(lenMatch[1], 10);
+    const computedLen = structSizes.get(name);
+    if (computedLen === undefined) {
+      throw new Error(`Missing struct definition for ${name} in crates/amm-abi/src/instructions.rs`);
+    }
+    if (computedLen !== declaredLen) {
+      throw new Error(
+        `Struct field size mismatch for ${name}: fields sum to ${computedLen}B, LEN=${declaredLen}B`,
+      );
+    }
+    lenMap.set(name, declaredLen);
+    lenMap.set(`amm_abi::${name}`, declaredLen);
+  }
+
+  if (lenMap.size === 0) {
+    throw new Error("Failed to derive any instruction lengths from crates/amm-abi/src/instructions.rs");
+  }
+  return lenMap;
+}
+
 async function main() {
   const abiInstructionsSrc = readUtf8("crates/amm-abi/src/instructions.rs");
   const abiStateSrc = readUtf8("crates/amm-abi/src/state.rs");
@@ -608,25 +677,7 @@ async function main() {
     ["TwapExtension", stateConsts.get("TWAP_EXTENSION_SIZE")],
   ]);
 
-  const ixLenMap = new Map([
-    ["InitializeIx", 40],
-    ["DepositIx", 32],
-    ["WithdrawIx", 32],
-    ["SwapBaseInIx", 24],
-    ["SwapBaseOutIx", 24],
-    ["ZapInIx", 24],
-    ["ZapOutIx", 24],
-    ["LockLpIx", 64],
-    ["ClaimLockedFeeIx", 16],
-    ["amm_abi::ClaimLockedFeeIx", 16],
-    ["UnlockVestedLpIx", 16],
-    ["CollectExcessLamportsIx", 8],
-    ["UpdatePoolStatusIx", 8],
-    ["InitializeAmmConfigIx", 40],
-    ["CollectProtocolAndFundFeesIx", 24],
-    ["CollectCreatorFeePermissionlessIx", 8],
-    ["CleanupUnactivatedPoolIx", 8],
-  ]);
+  const ixLenMap = parseInstructionLenMap(abiInstructionsSrc);
 
   const errors = parseProtocolErrors(abiErrorSrc);
 

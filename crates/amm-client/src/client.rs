@@ -7,7 +7,9 @@ use num_traits::FromPrimitive;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
-use crate::cpi_guard::{wrap_with_cpi_guard_if_required, CpiGuardLeg};
+use crate::cpi_guard::{
+    source_requires_cpi_guard_delegate, wrap_with_cpi_guard_if_required, CpiGuardLeg,
+};
 use crate::generated::errors::UniversalAmmError;
 use crate::generated::instructions::{
     ClaimLockedFee, ClaimLockedFeeInstructionArgs, CollectCreatorFeePermissionless,
@@ -449,6 +451,8 @@ pub fn build_swap_base_out_ixs(params: &SwapBaseOutParams<'_>) -> Result<Vec<Ins
     }
 }
 
+static EMPTY_SPL_TOKEN_ACCOUNT: [u8; 165] = [0u8; 165];
+
 #[derive(Clone, Debug)]
 pub struct DepositParams<'a> {
     pub depositor: Address,
@@ -468,6 +472,8 @@ pub struct DepositParams<'a> {
     pub lp_token_amount: u64,
     pub maximum_token0_amount: u64,
     pub maximum_token1_amount: u64,
+    pub pool_open_time: Option<i64>,
+    pub current_unix_timestamp: Option<i64>,
     pub hook0_extra_accounts: Vec<AccountMeta>,
     pub hook1_extra_accounts: Vec<AccountMeta>,
     pub user_token0_state: Option<TokenAccountStateInput<'a>>,
@@ -522,31 +528,75 @@ pub fn build_deposit_ixs(params: &DepositParams<'_>) -> Result<Vec<Instruction>,
     };
 
     if let Some(delegate) = params.cpi_guard_delegate {
-        let mut legs = Vec::new();
-        if let Some(st0) = params.user_token0_state {
-            legs.push(CpiGuardLeg {
-                source_account: params.user_token0,
-                source_account_state: st0,
-                mint: params.token0_mint,
-                decimals: params.mint0_decimals,
-                amount: params.maximum_token0_amount,
-                owner: params.depositor,
-            });
+        if params.user_token0_state.is_some() || params.user_token1_state.is_some() {
+            let leg0_guarded = params
+                .user_token0_state
+                .map(source_requires_cpi_guard_delegate)
+                .transpose()?
+                .unwrap_or(false);
+            let leg1_guarded = params
+                .user_token1_state
+                .map(source_requires_cpi_guard_delegate)
+                .transpose()?
+                .unwrap_or(false);
+
+            if leg0_guarded || leg1_guarded {
+                if let (Some(open_time), Some(now)) =
+                    (params.pool_open_time, params.current_unix_timestamp)
+                {
+                    if delegate != params.depositor && now < open_time {
+                        return Err(format!(
+                            "PoolNotYetOpen (6007): pre-open deposit (current_unix_timestamp={now} < pool_open_time={open_time}) forbids non-creator delegate {delegate} != depositor {}",
+                            params.depositor
+                        ));
+                    }
+                }
+
+                let state0 = params
+                    .user_token0_state
+                    .map(|s| TokenAccountStateInput {
+                        data: s.data,
+                        owner_program: &params.token0_program,
+                    })
+                    .unwrap_or(TokenAccountStateInput {
+                        data: &EMPTY_SPL_TOKEN_ACCOUNT,
+                        owner_program: &params.token0_program,
+                    });
+                let state1 = params
+                    .user_token1_state
+                    .map(|s| TokenAccountStateInput {
+                        data: s.data,
+                        owner_program: &params.token1_program,
+                    })
+                    .unwrap_or(TokenAccountStateInput {
+                        data: &EMPTY_SPL_TOKEN_ACCOUNT,
+                        owner_program: &params.token1_program,
+                    });
+
+                let legs = [
+                    CpiGuardLeg {
+                        source_account: params.user_token0,
+                        source_account_state: state0,
+                        mint: params.token0_mint,
+                        decimals: params.mint0_decimals,
+                        amount: params.maximum_token0_amount,
+                        owner: params.depositor,
+                    },
+                    CpiGuardLeg {
+                        source_account: params.user_token1,
+                        source_account_state: state1,
+                        mint: params.token1_mint,
+                        decimals: params.mint1_decimals,
+                        amount: params.maximum_token1_amount,
+                        owner: params.depositor,
+                    },
+                ];
+                return wrap_with_cpi_guard_if_required(&legs, delegate, build_single);
+            }
         }
-        if let Some(st1) = params.user_token1_state {
-            legs.push(CpiGuardLeg {
-                source_account: params.user_token1,
-                source_account_state: st1,
-                mint: params.token1_mint,
-                decimals: params.mint1_decimals,
-                amount: params.maximum_token1_amount,
-                owner: params.depositor,
-            });
-        }
-        wrap_with_cpi_guard_if_required(&legs, delegate, build_single)
-    } else {
-        Ok(vec![build_single(None)?])
     }
+
+    Ok(vec![build_single(None)?])
 }
 
 #[derive(Clone, Debug)]

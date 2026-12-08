@@ -579,6 +579,8 @@ fn end_to_end_litesvm_lifecycle_via_amm_client_and_v0_v1_builders() {
         lp_token_amount: 1_000_000,
         maximum_token0_amount: 2_000_000,
         maximum_token1_amount: 2_000_000,
+        pool_open_time: None,
+        current_unix_timestamp: None,
         hook0_extra_accounts: vec![],
         hook1_extra_accounts: vec![],
         user_token0_state: None,
@@ -1118,6 +1120,8 @@ fn abi_wire_parity_v1_builder_and_firewall_edge_cases() {
             lp_token_amount: 100,
             maximum_token0_amount: 200,
             maximum_token1_amount: 300,
+            pool_open_time: None,
+            current_unix_timestamp: None,
             hook0_extra_accounts: vec![],
             hook1_extra_accounts: vec![],
             user_token0_state: None,
@@ -1354,4 +1358,818 @@ fn abi_wire_parity_v1_builder_and_firewall_edge_cases() {
         calculate_net_received(1_000, &TransferFeeConfig::default()),
         quote_swap_base_output,
     );
+}
+
+fn token_delegation(svm: &LiteSVM, addr: &Address) -> (Option<Address>, u64) {
+    let data = &svm.get_account(addr).unwrap().data;
+    let tag = u32::from_le_bytes(data[72..76].try_into().unwrap());
+    let delegate = if tag == 1 {
+        Some(Address::new_from_array(data[76..108].try_into().unwrap()))
+    } else {
+        None
+    };
+    let delegated_amount = u64::from_le_bytes(data[121..129].try_into().unwrap());
+    (delegate, delegated_amount)
+}
+
+fn send_v0_result(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    signers: &[&Keypair],
+    ixs: &[Instruction],
+    loaded_lengths: &[usize],
+) -> Result<(), Box<litesvm::types::FailedTransactionMetadata>> {
+    svm.expire_blockhash();
+    let loaded_limit = estimate_loaded_accounts_data_size_limit(loaded_lengths, 64 * 1024);
+    let built = build_v0_compute_budget_message(
+        &payer.pubkey(),
+        svm.latest_blockhash(),
+        ixs,
+        &[],
+        350_000,
+        loaded_limit,
+        Some(1_000),
+    )
+    .expect("v0 message builds within bounds");
+    let mut all = vec![payer];
+    for s in signers {
+        if s.pubkey() != payer.pubkey() {
+            all.push(*s);
+        }
+    }
+    let tx = VersionedTransaction::try_new(built.message, &all).expect("sign v0 transaction");
+    svm.send_transaction(tx).map(|_| ()).map_err(Box::new)
+}
+
+fn setup_spl_mint(svm: &mut LiteSVM, payer: &Keypair, decimals: u8, mint: Keypair) -> Keypair {
+    let rent = svm.get_sysvar::<Rent>().minimum_balance(BASE_MINT_LEN);
+    send_legacy(
+        svm,
+        payer,
+        &[&mint],
+        &[
+            system_ix::create_account(
+                &payer.pubkey(),
+                &mint.pubkey(),
+                rent,
+                BASE_MINT_LEN as u64,
+                &SPL_TOKEN_PROGRAM_ID,
+            ),
+            ix_init_mint2(
+                &SPL_TOKEN_PROGRAM_ID,
+                &mint.pubkey(),
+                decimals,
+                &payer.pubkey(),
+            ),
+        ],
+    );
+    mint
+}
+
+fn setup_t22_mint(svm: &mut LiteSVM, payer: &Keypair, decimals: u8, mint: Keypair) -> Keypair {
+    let rent = svm.get_sysvar::<Rent>().minimum_balance(BASE_MINT_LEN);
+    send_legacy(
+        svm,
+        payer,
+        &[&mint],
+        &[
+            system_ix::create_account(
+                &payer.pubkey(),
+                &mint.pubkey(),
+                rent,
+                BASE_MINT_LEN as u64,
+                &SPL_TOKEN_2022_PROGRAM_ID,
+            ),
+            ix_init_mint2(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint.pubkey(),
+                decimals,
+                &payer.pubkey(),
+            ),
+        ],
+    );
+    mint
+}
+
+fn ordered_keypair_pair(first_less_than_second: bool) -> (Keypair, Keypair) {
+    let a = Keypair::new();
+    loop {
+        let b = Keypair::new();
+        let a_lt_b = a.pubkey().to_bytes() < b.pubkey().to_bytes();
+        if first_less_than_second == a_lt_b {
+            return (a, b);
+        }
+    }
+}
+
+#[test]
+fn mixed_cpi_guard_deposit_regressions() {
+    let mut svm = setup_svm();
+    let mut clock = svm.get_sysvar::<Clock>();
+    clock.unix_timestamp = 1_700_000_000;
+    svm.set_sysvar::<Clock>(&clock);
+
+    let payer = Keypair::new();
+    let ops = Keypair::new();
+    let depositor = Keypair::new();
+    let delegate = Keypair::new();
+    svm.airdrop(&payer.pubkey(), 100 * LAMPORTS_PER_SOL)
+        .unwrap();
+    svm.airdrop(&ops.pubkey(), 20 * LAMPORTS_PER_SOL).unwrap();
+    svm.airdrop(&depositor.pubkey(), 20 * LAMPORTS_PER_SOL)
+        .unwrap();
+    svm.airdrop(&delegate.pubkey(), 5 * LAMPORTS_PER_SOL)
+        .unwrap();
+
+    let (program_data_pda, _) =
+        Address::find_program_address(&[UNIVERSAL_AMM_ID.as_ref()], &BPF_LOADER_UPGRADEABLE_ID);
+    let mut pd_data = vec![0u8; 45];
+    pd_data[0..4].copy_from_slice(&3u32.to_le_bytes());
+    pd_data[12] = 1;
+    pd_data[13..45].copy_from_slice(ops.pubkey().as_ref());
+    let pd_rent = svm.get_sysvar::<Rent>().minimum_balance(pd_data.len());
+    svm.set_account(
+        program_data_pda,
+        Account {
+            lamports: pd_rent,
+            data: pd_data,
+            owner: BPF_LOADER_UPGRADEABLE_ID,
+            executable: false,
+            rent_epoch: 0,
+        },
+    )
+    .unwrap();
+
+    let (amm_config, _) = derive_amm_config_pda(0, &UNIVERSAL_AMM_ID);
+    let init_cfg_ix = build_initialize_amm_config_ix(&InitializeAmmConfigParams {
+        authority: ops.pubkey(),
+        amm_config,
+        protocol_fee_recipient: ops.pubkey(),
+        fund_fee_recipient: ops.pubkey(),
+        emergency_pause_authority: ops.pubkey(),
+        governance_proof: program_data_pda,
+        ops_authority: ops.pubkey(),
+        disable_create_pool: 0,
+        index: 0,
+        trade_fee_rate: 2_500,
+        protocol_fee_rate: 120_000,
+        fund_fee_rate: 40_000,
+        default_creator_fee_rate: 0,
+        referral_carveout_rate: 0,
+        curve_support_mask: 1,
+        create_pool_fee_lamports: 0,
+        program_id: None,
+    });
+    send_v0(&mut svm, &ops, &[], &[init_cfg_ix], &[45, 256]);
+
+    // Case (a): token_0 = guarded Token-2022 (decimals=6) + token_1 = ordinary SPL (decimals=8)
+    let (kp_t22_a, kp_spl_a) = ordered_keypair_pair(true);
+    let mint0_a = setup_t22_mint(&mut svm, &payer, 6, kp_t22_a).pubkey();
+    let mint1_a = setup_spl_mint(&mut svm, &payer, 8, kp_spl_a).pubkey();
+
+    let creator_t0_a =
+        create_t22_account(&mut svm, &payer, &mint0_a, &payer, false, false, false).pubkey();
+    let creator_t1_a = create_spl_account(&mut svm, &payer, &mint1_a, &payer.pubkey()).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint0_a,
+                &creator_t0_a,
+                &payer.pubkey(),
+                100_000_000,
+                6,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_PROGRAM_ID,
+                &mint1_a,
+                &creator_t1_a,
+                &payer.pubkey(),
+                10_000_000_000,
+                8,
+            ),
+        ],
+    );
+    let (pool_a, _) =
+        derive_canonical_pool_pda(0, &amm_config, &mint0_a, &mint1_a, 0, &UNIVERSAL_AMM_ID)
+            .unwrap();
+    let (lp_mint_a, _) = derive_lp_mint_pda(&pool_a, &UNIVERSAL_AMM_ID);
+    let (v0_a, _) = derive_pool_vault_pda(&pool_a, &mint0_a, &UNIVERSAL_AMM_ID);
+    let (v1_a, _) = derive_pool_vault_pda(&pool_a, &mint1_a, &UNIVERSAL_AMM_ID);
+    let (creator_lp_a, _) =
+        derive_associated_token_address(&payer.pubkey(), &lp_mint_a, &SPL_TOKEN_PROGRAM_ID);
+    let init_pool_a = build_initialize_pool_ix(&InitializePoolParams {
+        creator: payer.pubkey(),
+        amm_config,
+        pool_state: pool_a,
+        pool_state_is_signer: false,
+        token0_mint: mint0_a,
+        token1_mint: mint1_a,
+        creator_token0: creator_t0_a,
+        creator_token1: creator_t1_a,
+        creator_lp_ata: creator_lp_a,
+        creator_lp_ata_is_signer: false,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_PROGRAM_ID,
+        curve_type: 0,
+        addressing_mode: 0,
+        fee_collection_mode: 0,
+        enable_twap: false,
+        sandboxed_hook_opt_in: false,
+        pool_nonce: 0,
+        creator_fee_rate: 0,
+        init_amount0: 10_000_000,
+        init_amount1: 1_000_000_000,
+        open_time: 1_700_000_000,
+        include_associated_token_program: true,
+        badge_or_registry_accounts: vec![],
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        program_id: None,
+    });
+    send_v0(&mut svm, &payer, &[], &[init_pool_a], &[512, 182, 182]);
+
+    let dep_t0_a =
+        create_t22_account(&mut svm, &payer, &mint0_a, &depositor, false, false, true).pubkey();
+    let dep_t1_a = create_spl_account(&mut svm, &payer, &mint1_a, &depositor.pubkey()).pubkey();
+    let dep_lp_a = create_spl_account(&mut svm, &payer, &lp_mint_a, &depositor.pubkey()).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint0_a,
+                &dep_t0_a,
+                &payer.pubkey(),
+                20_000_000,
+                6,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_PROGRAM_ID,
+                &mint1_a,
+                &dep_t1_a,
+                &payer.pubkey(),
+                2_000_000_000,
+                8,
+            ),
+        ],
+    );
+    let st0_a = svm.get_account(&dep_t0_a).unwrap().data;
+    let st1_a = svm.get_account(&dep_t1_a).unwrap().data;
+    let pre_src0_a = token_amount(&svm, &dep_t0_a);
+    let pre_src1_a = token_amount(&svm, &dep_t1_a);
+    let pre_v0_a = token_amount(&svm, &v0_a);
+    let pre_v1_a = token_amount(&svm, &v1_a);
+
+    // Negative regression: an unapproved second leg with a distinct delegate fails on-chain
+    // with SPL Token InvalidOwner / OwnerMismatch (`Custom(4)`).
+    let dep_ixs_a = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_a,
+        lp_mint: lp_mint_a,
+        user_token0: dep_t0_a,
+        user_token1: dep_t1_a,
+        user_lp_token: dep_lp_a,
+        token0_vault: v0_a,
+        token1_vault: v1_a,
+        token0_mint: mint0_a,
+        token1_mint: mint1_a,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_PROGRAM_ID,
+        mint0_decimals: 6,
+        mint1_decimals: 8,
+        lp_token_amount: 1_000_000,
+        maximum_token0_amount: 5_000_000,
+        maximum_token1_amount: 500_000_000,
+        pool_open_time: None,
+        current_unix_timestamp: None,
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: Some(TokenAccountStateInput {
+            data: &st0_a,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        user_token1_state: Some(TokenAccountStateInput {
+            data: &st1_a,
+            owner_program: &SPL_TOKEN_PROGRAM_ID,
+        }),
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap();
+    assert_eq!(
+        dep_ixs_a.len(),
+        5,
+        "ApproveChecked(0,1) -> Deposit -> Revoke(0,1)"
+    );
+
+    let unapproved_leg1_err = send_v0_result(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &[
+            dep_ixs_a[0].clone(),
+            dep_ixs_a[2].clone(),
+            dep_ixs_a[3].clone(),
+        ],
+        &[512, 182, 182],
+    )
+    .expect_err("omitting leg-1 ApproveChecked must fail on-chain");
+    assert!(
+        matches!(
+            unapproved_leg1_err.err,
+            solana_transaction_error::TransactionError::InstructionError(
+                _,
+                solana_instruction_error::InstructionError::Custom(4)
+                    | solana_instruction_error::InstructionError::MissingRequiredSignature
+            )
+        ),
+        "expected InvalidOwner(4) or MissingRequiredSignature, got {:?}",
+        unapproved_leg1_err.err
+    );
+    // Clean up any leftover leg-0 approval if the failed tx rolled back (tx is atomic, verify clean).
+    assert_eq!(token_delegation(&svm, &dep_t0_a), (None, 0));
+    assert_eq!(token_delegation(&svm, &dep_t1_a), (None, 0));
+
+    // Case (a) fixed: both states passed -> LP credit, exact deltas, zero lingering delegation
+    send_v0(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &dep_ixs_a,
+        &[512, 182, 182],
+    );
+    assert_eq!(token_amount(&svm, &dep_lp_a), 1_000_000);
+    let spent0_a = pre_src0_a - token_amount(&svm, &dep_t0_a);
+    let spent1_a = pre_src1_a - token_amount(&svm, &dep_t1_a);
+    assert_eq!(token_amount(&svm, &v0_a) - pre_v0_a, spent0_a);
+    assert_eq!(token_amount(&svm, &v1_a) - pre_v1_a, spent1_a);
+    assert!(spent0_a > 0 && spent1_a > 0);
+    assert_eq!(token_delegation(&svm, &dep_t0_a), (None, 0));
+    assert_eq!(token_delegation(&svm, &dep_t1_a), (None, 0));
+
+    // Case (a2): ONLY user_token0_state passed (user_token1_state = None) -> STILL authorizes both!
+    let pre_src0_a2 = token_amount(&svm, &dep_t0_a);
+    let pre_src1_a2 = token_amount(&svm, &dep_t1_a);
+    let pre_v0_a2 = token_amount(&svm, &v0_a);
+    let pre_v1_a2 = token_amount(&svm, &v1_a);
+    let dep_ixs_a_only0 = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_a,
+        lp_mint: lp_mint_a,
+        user_token0: dep_t0_a,
+        user_token1: dep_t1_a,
+        user_lp_token: dep_lp_a,
+        token0_vault: v0_a,
+        token1_vault: v1_a,
+        token0_mint: mint0_a,
+        token1_mint: mint1_a,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_PROGRAM_ID,
+        mint0_decimals: 6,
+        mint1_decimals: 8,
+        lp_token_amount: 500_000,
+        maximum_token0_amount: 5_000_000,
+        maximum_token1_amount: 500_000_000,
+        pool_open_time: None,
+        current_unix_timestamp: None,
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: Some(TokenAccountStateInput {
+            data: &st0_a,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        user_token1_state: None,
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap();
+    assert_eq!(dep_ixs_a_only0.len(), 5);
+    send_v0(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &dep_ixs_a_only0,
+        &[512, 182, 182],
+    );
+    assert_eq!(token_amount(&svm, &dep_lp_a), 1_500_000);
+    assert_eq!(
+        token_amount(&svm, &v0_a) - pre_v0_a2,
+        pre_src0_a2 - token_amount(&svm, &dep_t0_a)
+    );
+    assert_eq!(
+        token_amount(&svm, &v1_a) - pre_v1_a2,
+        pre_src1_a2 - token_amount(&svm, &dep_t1_a)
+    );
+    assert_eq!(token_delegation(&svm, &dep_t0_a), (None, 0));
+    assert_eq!(token_delegation(&svm, &dep_t1_a), (None, 0));
+
+    // Case (b): token_0 = ordinary SPL (decimals=8) + token_1 = guarded Token-2022 (decimals=6)
+    let (kp_spl_b, kp_t22_b) = ordered_keypair_pair(true);
+    let mint0_b = setup_spl_mint(&mut svm, &payer, 8, kp_spl_b).pubkey();
+    let mint1_b = setup_t22_mint(&mut svm, &payer, 6, kp_t22_b).pubkey();
+    let creator_t0_b = create_spl_account(&mut svm, &payer, &mint0_b, &payer.pubkey()).pubkey();
+    let creator_t1_b =
+        create_t22_account(&mut svm, &payer, &mint1_b, &payer, false, false, false).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_PROGRAM_ID,
+                &mint0_b,
+                &creator_t0_b,
+                &payer.pubkey(),
+                10_000_000_000,
+                8,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint1_b,
+                &creator_t1_b,
+                &payer.pubkey(),
+                100_000_000,
+                6,
+            ),
+        ],
+    );
+    let (pool_b, _) =
+        derive_canonical_pool_pda(0, &amm_config, &mint0_b, &mint1_b, 0, &UNIVERSAL_AMM_ID)
+            .unwrap();
+    let (lp_mint_b, _) = derive_lp_mint_pda(&pool_b, &UNIVERSAL_AMM_ID);
+    let (v0_b, _) = derive_pool_vault_pda(&pool_b, &mint0_b, &UNIVERSAL_AMM_ID);
+    let (v1_b, _) = derive_pool_vault_pda(&pool_b, &mint1_b, &UNIVERSAL_AMM_ID);
+    let (creator_lp_b, _) =
+        derive_associated_token_address(&payer.pubkey(), &lp_mint_b, &SPL_TOKEN_PROGRAM_ID);
+    let init_pool_b = build_initialize_pool_ix(&InitializePoolParams {
+        creator: payer.pubkey(),
+        amm_config,
+        pool_state: pool_b,
+        pool_state_is_signer: false,
+        token0_mint: mint0_b,
+        token1_mint: mint1_b,
+        creator_token0: creator_t0_b,
+        creator_token1: creator_t1_b,
+        creator_lp_ata: creator_lp_b,
+        creator_lp_ata_is_signer: false,
+        token0_program: SPL_TOKEN_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        curve_type: 0,
+        addressing_mode: 0,
+        fee_collection_mode: 0,
+        enable_twap: false,
+        sandboxed_hook_opt_in: false,
+        pool_nonce: 0,
+        creator_fee_rate: 0,
+        init_amount0: 1_000_000_000,
+        init_amount1: 10_000_000,
+        open_time: 1_700_000_000,
+        include_associated_token_program: true,
+        badge_or_registry_accounts: vec![],
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        program_id: None,
+    });
+    send_v0(&mut svm, &payer, &[], &[init_pool_b], &[512, 182, 182]);
+
+    let dep_t0_b = create_spl_account(&mut svm, &payer, &mint0_b, &depositor.pubkey()).pubkey();
+    let dep_t1_b =
+        create_t22_account(&mut svm, &payer, &mint1_b, &depositor, false, false, true).pubkey();
+    let dep_lp_b = create_spl_account(&mut svm, &payer, &lp_mint_b, &depositor.pubkey()).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_PROGRAM_ID,
+                &mint0_b,
+                &dep_t0_b,
+                &payer.pubkey(),
+                2_000_000_000,
+                8,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint1_b,
+                &dep_t1_b,
+                &payer.pubkey(),
+                20_000_000,
+                6,
+            ),
+        ],
+    );
+    let st1_b = svm.get_account(&dep_t1_b).unwrap().data;
+    let pre_src0_b = token_amount(&svm, &dep_t0_b);
+    let pre_src1_b = token_amount(&svm, &dep_t1_b);
+    let pre_v0_b = token_amount(&svm, &v0_b);
+    let pre_v1_b = token_amount(&svm, &v1_b);
+    let dep_ixs_b = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_b,
+        lp_mint: lp_mint_b,
+        user_token0: dep_t0_b,
+        user_token1: dep_t1_b,
+        user_lp_token: dep_lp_b,
+        token0_vault: v0_b,
+        token1_vault: v1_b,
+        token0_mint: mint0_b,
+        token1_mint: mint1_b,
+        token0_program: SPL_TOKEN_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        mint0_decimals: 8,
+        mint1_decimals: 6,
+        lp_token_amount: 1_000_000,
+        maximum_token0_amount: 500_000_000,
+        maximum_token1_amount: 5_000_000,
+        pool_open_time: None,
+        current_unix_timestamp: None,
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: None,
+        user_token1_state: Some(TokenAccountStateInput {
+            data: &st1_b,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap();
+    assert_eq!(dep_ixs_b.len(), 5);
+    send_v0(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &dep_ixs_b,
+        &[512, 182, 182],
+    );
+    assert_eq!(token_amount(&svm, &dep_lp_b), 1_000_000);
+    assert_eq!(
+        token_amount(&svm, &v0_b) - pre_v0_b,
+        pre_src0_b - token_amount(&svm, &dep_t0_b)
+    );
+    assert_eq!(
+        token_amount(&svm, &v1_b) - pre_v1_b,
+        pre_src1_b - token_amount(&svm, &dep_t1_b)
+    );
+    assert_eq!(token_delegation(&svm, &dep_t0_b), (None, 0));
+    assert_eq!(token_delegation(&svm, &dep_t1_b), (None, 0));
+
+    // Case (c): BOTH token_0 (decimals=6) and token_1 (decimals=8) are guarded Token-2022
+    let (kp_c0, kp_c1) = ordered_keypair_pair(true);
+    let mint0_c = setup_t22_mint(&mut svm, &payer, 6, kp_c0).pubkey();
+    let mint1_c = setup_t22_mint(&mut svm, &payer, 8, kp_c1).pubkey();
+    let creator_t0_c =
+        create_t22_account(&mut svm, &payer, &mint0_c, &payer, false, false, false).pubkey();
+    let creator_t1_c =
+        create_t22_account(&mut svm, &payer, &mint1_c, &payer, false, false, false).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint0_c,
+                &creator_t0_c,
+                &payer.pubkey(),
+                100_000_000,
+                6,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint1_c,
+                &creator_t1_c,
+                &payer.pubkey(),
+                10_000_000_000,
+                8,
+            ),
+        ],
+    );
+    let (pool_c, _) =
+        derive_canonical_pool_pda(0, &amm_config, &mint0_c, &mint1_c, 0, &UNIVERSAL_AMM_ID)
+            .unwrap();
+    let (lp_mint_c, _) = derive_lp_mint_pda(&pool_c, &UNIVERSAL_AMM_ID);
+    let (v0_c, _) = derive_pool_vault_pda(&pool_c, &mint0_c, &UNIVERSAL_AMM_ID);
+    let (v1_c, _) = derive_pool_vault_pda(&pool_c, &mint1_c, &UNIVERSAL_AMM_ID);
+    let (creator_lp_c, _) =
+        derive_associated_token_address(&payer.pubkey(), &lp_mint_c, &SPL_TOKEN_PROGRAM_ID);
+    let init_pool_c = build_initialize_pool_ix(&InitializePoolParams {
+        creator: payer.pubkey(),
+        amm_config,
+        pool_state: pool_c,
+        pool_state_is_signer: false,
+        token0_mint: mint0_c,
+        token1_mint: mint1_c,
+        creator_token0: creator_t0_c,
+        creator_token1: creator_t1_c,
+        creator_lp_ata: creator_lp_c,
+        creator_lp_ata_is_signer: false,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        curve_type: 0,
+        addressing_mode: 0,
+        fee_collection_mode: 0,
+        enable_twap: false,
+        sandboxed_hook_opt_in: false,
+        pool_nonce: 0,
+        creator_fee_rate: 0,
+        init_amount0: 10_000_000,
+        init_amount1: 1_000_000_000,
+        open_time: 1_700_010_000, // Future open_time (< 30d) for Case (d) pre-open check!
+        include_associated_token_program: true,
+        badge_or_registry_accounts: vec![],
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        program_id: None,
+    });
+    send_v0(&mut svm, &payer, &[], &[init_pool_c], &[512, 182, 182]);
+
+    let dep_t0_c =
+        create_t22_account(&mut svm, &payer, &mint0_c, &depositor, false, false, true).pubkey();
+    let dep_t1_c =
+        create_t22_account(&mut svm, &payer, &mint1_c, &depositor, false, false, true).pubkey();
+    let dep_lp_c = create_spl_account(&mut svm, &payer, &lp_mint_c, &depositor.pubkey()).pubkey();
+    send_legacy(
+        &mut svm,
+        &payer,
+        &[],
+        &[
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint0_c,
+                &dep_t0_c,
+                &payer.pubkey(),
+                20_000_000,
+                6,
+            ),
+            ix_mint_to(
+                &SPL_TOKEN_2022_PROGRAM_ID,
+                &mint1_c,
+                &dep_t1_c,
+                &payer.pubkey(),
+                2_000_000_000,
+                8,
+            ),
+        ],
+    );
+    let st0_c = svm.get_account(&dep_t0_c).unwrap().data;
+    let st1_c = svm.get_account(&dep_t1_c).unwrap().data;
+
+    // Case (d): Pre-open distinct delegate rejection (open_time = 1_700_010_000 > clock = 1_700_000_000)
+    let pre_open_err = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_c,
+        lp_mint: lp_mint_c,
+        user_token0: dep_t0_c,
+        user_token1: dep_t1_c,
+        user_lp_token: dep_lp_c,
+        token0_vault: v0_c,
+        token1_vault: v1_c,
+        token0_mint: mint0_c,
+        token1_mint: mint1_c,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        mint0_decimals: 6,
+        mint1_decimals: 8,
+        lp_token_amount: 1_000_000,
+        maximum_token0_amount: 5_000_000,
+        maximum_token1_amount: 500_000_000,
+        pool_open_time: Some(1_700_010_000),
+        current_unix_timestamp: Some(1_700_000_000),
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: Some(TokenAccountStateInput {
+            data: &st0_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        user_token1_state: Some(TokenAccountStateInput {
+            data: &st1_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap_err();
+    assert!(pre_open_err.contains("PoolNotYetOpen") && pre_open_err.contains("6007"));
+
+    // Also verify on-chain rejection (`PoolNotYetOpen = 6007`) if built without timestamp hint pre-open:
+    let dep_ixs_c = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_c,
+        lp_mint: lp_mint_c,
+        user_token0: dep_t0_c,
+        user_token1: dep_t1_c,
+        user_lp_token: dep_lp_c,
+        token0_vault: v0_c,
+        token1_vault: v1_c,
+        token0_mint: mint0_c,
+        token1_mint: mint1_c,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        mint0_decimals: 6,
+        mint1_decimals: 8,
+        lp_token_amount: 1_000_000,
+        maximum_token0_amount: 5_000_000,
+        maximum_token1_amount: 500_000_000,
+        pool_open_time: None,
+        current_unix_timestamp: None,
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: Some(TokenAccountStateInput {
+            data: &st0_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        user_token1_state: Some(TokenAccountStateInput {
+            data: &st1_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap();
+    let onchain_pre_open = send_v0_result(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &dep_ixs_c,
+        &[512, 182, 182],
+    )
+    .expect_err("distinct delegate pre-open must fail on-chain with 6007");
+    assert_eq!(
+        onchain_pre_open.err,
+        solana_transaction_error::TransactionError::InstructionError(
+            5,
+            solana_instruction_error::InstructionError::Custom(6007)
+        )
+    );
+
+    // Advance clock past open_time -> Case (c) both guarded T22 succeeds!
+    let mut clock = svm.get_sysvar::<Clock>();
+    clock.unix_timestamp = 1_700_010_001;
+    svm.set_sysvar::<Clock>(&clock);
+
+    let pre_src0_c = token_amount(&svm, &dep_t0_c);
+    let pre_src1_c = token_amount(&svm, &dep_t1_c);
+    let pre_v0_c = token_amount(&svm, &v0_c);
+    let pre_v1_c = token_amount(&svm, &v1_c);
+    let dep_ixs_c_open = build_deposit_ixs(&DepositParams {
+        depositor: depositor.pubkey(),
+        pool_state: pool_c,
+        lp_mint: lp_mint_c,
+        user_token0: dep_t0_c,
+        user_token1: dep_t1_c,
+        user_lp_token: dep_lp_c,
+        token0_vault: v0_c,
+        token1_vault: v1_c,
+        token0_mint: mint0_c,
+        token1_mint: mint1_c,
+        token0_program: SPL_TOKEN_2022_PROGRAM_ID,
+        token1_program: SPL_TOKEN_2022_PROGRAM_ID,
+        mint0_decimals: 6,
+        mint1_decimals: 8,
+        lp_token_amount: 1_000_000,
+        maximum_token0_amount: 5_000_000,
+        maximum_token1_amount: 500_000_000,
+        pool_open_time: Some(1_700_010_000),
+        current_unix_timestamp: Some(1_700_010_001),
+        hook0_extra_accounts: vec![],
+        hook1_extra_accounts: vec![],
+        user_token0_state: Some(TokenAccountStateInput {
+            data: &st0_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        user_token1_state: Some(TokenAccountStateInput {
+            data: &st1_c,
+            owner_program: &SPL_TOKEN_2022_PROGRAM_ID,
+        }),
+        cpi_guard_delegate: Some(delegate.pubkey()),
+        program_id: None,
+    })
+    .unwrap();
+    assert_eq!(dep_ixs_c_open.len(), 5);
+    send_v0(
+        &mut svm,
+        &depositor,
+        &[&delegate],
+        &dep_ixs_c_open,
+        &[512, 182, 182],
+    );
+    assert_eq!(token_amount(&svm, &dep_lp_c), 1_000_000);
+    assert_eq!(
+        token_amount(&svm, &v0_c) - pre_v0_c,
+        pre_src0_c - token_amount(&svm, &dep_t0_c)
+    );
+    assert_eq!(
+        token_amount(&svm, &v1_c) - pre_v1_c,
+        pre_src1_c - token_amount(&svm, &dep_t1_c)
+    );
+    assert_eq!(token_delegation(&svm, &dep_t0_c), (None, 0));
+    assert_eq!(token_delegation(&svm, &dep_t1_c), (None, 0));
 }
