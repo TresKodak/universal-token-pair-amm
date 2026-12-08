@@ -178,6 +178,26 @@ fn ix_t22_init_interest_bearing(mint: &Address, authority: &Address, rate_bps: i
     }
 }
 
+fn ix_t22_reallocate_memo_transfer(
+    account: &Address,
+    payer: &Address,
+    owner: &Address,
+) -> Instruction {
+    let mut data = Vec::with_capacity(3);
+    data.push(29); // TokenInstruction::Reallocate
+    data.extend_from_slice(&8u16.to_le_bytes()); // ExtensionType::MemoTransfer = 8
+    Instruction {
+        program_id: TOKEN_2022_ID,
+        accounts: vec![
+            AccountMeta::new(*account, false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(*owner, true),
+        ],
+        data,
+    }
+}
+
 fn ix_t22_enable_memo_transfer(account: &Address, owner: &Address) -> Instruction {
     Instruction {
         program_id: TOKEN_2022_ID,
@@ -186,6 +206,27 @@ fn ix_t22_enable_memo_transfer(account: &Address, owner: &Address) -> Instructio
             AccountMeta::new_readonly(*owner, true),
         ],
         data: vec![30, 0],
+    }
+}
+
+fn ix_t22_set_transfer_fee(
+    mint: &Address,
+    authority: &Address,
+    bps: u16,
+    max_fee: u64,
+) -> Instruction {
+    let mut data = Vec::with_capacity(12);
+    data.push(26); // TransferFeeInstruction
+    data.push(5); // SetTransferFee
+    data.extend_from_slice(&bps.to_le_bytes());
+    data.extend_from_slice(&max_fee.to_le_bytes());
+    Instruction {
+        program_id: TOKEN_2022_ID,
+        accounts: vec![
+            AccountMeta::new(*mint, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data,
     }
 }
 
@@ -503,7 +544,7 @@ fn memo_transfer_and_dynamic_transfer_hook_account_metas() {
         }
     })
     .unwrap();
-    assert_eq!(core.get_accounts_len(), 13 + 3); // 13 + [hook_prog, extra_pda, extra_acc]
+    assert_eq!(core.get_accounts_len(), 13 + 3 + 1); // 13 + [hook_prog, extra_pda, extra_acc] + conservative memo
 
     let dst_memo_ata = [88u8; 32];
     let dst_bytes = make_token_account_bytes(&mint_1, 0, true, &[(8, &[1])]);
@@ -889,13 +930,26 @@ impl PoolHarness {
     fn run_randomized_parity_swaps(
         &mut self,
         rng: &mut XorShift64,
-        count: usize,
+        target_executed: usize,
         min_amt: u64,
         max_amt_divisor: u64,
-    ) -> usize {
+        label: &str,
+    ) -> (usize, usize, usize) {
         let jup_id = [99u8; 32];
+        let mut attempted = 0usize;
         let mut executed = 0usize;
-        for step in 0..count {
+        let mut skip_quote_err = 0usize;
+        let mut skip_zero_output = 0usize;
+        let mut skip_insufficient_balance = 0usize;
+        let max_attempts = target_executed * 20;
+
+        while executed < target_executed {
+            attempted += 1;
+            assert!(
+                attempted <= max_attempts,
+                "{label}: exceeded max_attempts ({max_attempts}); executed={executed}"
+            );
+
             let svm_clock = self.svm.get_sysvar::<Clock>();
             self.core.clock_ref().update_values(
                 svm_clock.slot,
@@ -905,14 +959,29 @@ impl PoolHarness {
                 svm_clock.unix_timestamp,
             );
             snapshot_core_from_svm(&self.svm, &mut self.core);
-            assert!(self.core.is_active(), "pool must be active at step {step}");
+            assert!(
+                self.core.is_active(),
+                "{label}: pool must be active at attempt {attempted}"
+            );
 
             let zero_to_one = (rng.next_u64() & 1) == 0;
             let exact_out = (rng.next_u64() & 1) == 1;
-            let (in_mint, out_mint, in_ata, out_ata) = if zero_to_one {
-                (self.mint_0, self.mint_1, self.user_0, self.user_1)
+            let (in_mint, out_mint, in_ata, out_ata, out_prog) = if zero_to_one {
+                (
+                    self.mint_0,
+                    self.mint_1,
+                    self.user_0,
+                    self.user_1,
+                    self.prog_1,
+                )
             } else {
-                (self.mint_1, self.mint_0, self.user_1, self.user_0)
+                (
+                    self.mint_1,
+                    self.mint_0,
+                    self.user_1,
+                    self.user_0,
+                    self.prog_0,
+                )
             };
 
             let (r0, r1) = self.core.effective_reserves().unwrap();
@@ -933,18 +1002,24 @@ impl PoolHarness {
                 swap_mode,
                 fee_mode: BridgeFeeMode::Normal,
             }) else {
+                skip_quote_err += 1;
                 continue;
             };
+            if q.in_amount == 0 || q.out_amount == 0 {
+                skip_zero_output += 1;
+                continue;
+            }
 
-            // Verify user has sufficient funds; otherwise swap direction.
+            // Verify user has sufficient funds; otherwise advance RNG.
             let pre_in = read_token_amount(&self.svm, &in_ata);
             let pre_out = read_token_amount(&self.svm, &out_ata);
             if pre_in < q.in_amount {
+                skip_insufficient_balance += 1;
                 continue;
             }
 
             // Periodically test mandatory `min_out = quote + 1` slippage revert (`6026`).
-            if step == 0 && swap_mode == BridgeSwapMode::ExactIn {
+            if executed == 0 && swap_mode == BridgeSwapMode::ExactIn {
                 let bad_metas = self
                     .core
                     .get_swap_and_account_metas(&BridgeSwapParams {
@@ -961,8 +1036,8 @@ impl PoolHarness {
                         referrer_token_account: None,
                         jupiter_program_id: jup_id,
                         missing_dynamic_accounts_as_default: false,
-                        destination_requires_memo: Some(false),
-                        referral_requires_memo: Some(false),
+                        destination_requires_memo: None,
+                        referral_requires_memo: None,
                     })
                     .unwrap();
                 let bad_ix = core_metas_to_instruction(&bad_metas);
@@ -994,12 +1069,14 @@ impl PoolHarness {
                     referrer_token_account: None,
                     jupiter_program_id: jup_id,
                     missing_dynamic_accounts_as_default: false,
-                    destination_requires_memo: Some(false),
-                    referral_requires_memo: Some(false),
+                    destination_requires_memo: None,
+                    referral_requires_memo: None,
                 })
                 .unwrap();
 
-            assert_eq!(metas.account_metas.len(), 13);
+            let expected_memo = out_prog == TOKEN_2022_ID;
+            assert_eq!(metas.memo_program_appended, expected_memo);
+            assert_eq!(metas.account_metas.len(), 13 + usize::from(expected_memo));
             let ix = core_metas_to_instruction(&metas);
             send_tx(&mut self.svm, &self.payer, &[], &[ix]);
 
@@ -1010,22 +1087,28 @@ impl PoolHarness {
 
             assert_eq!(
                 actual_in_delta, q.in_amount,
-                "1-unit IN mismatch at step {step} ({swap_mode:?}, zero_to_one={zero_to_one})"
+                "1-unit IN mismatch at executed={executed} ({swap_mode:?}, zero_to_one={zero_to_one})"
             );
             assert_eq!(
                 actual_out_delta, q.out_amount,
-                "1-unit OUT mismatch at step {step} ({swap_mode:?}, zero_to_one={zero_to_one})"
+                "1-unit OUT mismatch at executed={executed} ({swap_mode:?}, zero_to_one={zero_to_one})"
             );
             executed += 1;
         }
-        executed
+        let skipped = skip_quote_err + skip_zero_output + skip_insufficient_balance;
+        println!(
+            "[core parity][{label}] attempted={attempted} executed={executed} skipped={skipped} (quote_err={skip_quote_err}, zero_output={skip_zero_output}, insufficient_balance={skip_insufficient_balance})"
+        );
+        (attempted, executed, skipped)
     }
 }
 
 #[test]
 fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_token2022() {
     let mut rng = XorShift64(0x9E37_79B9_7F4A_7C15);
+    let mut total_attempted = 0usize;
     let mut total_executed = 0usize;
+    let mut total_skipped = 0usize;
 
     // 1. Standard SPL <-> SPL with mismatched decimals (6 vs 9): 250 randomized swaps.
     let mut pool_spl_6_9 = PoolHarness::create(
@@ -1041,7 +1124,10 @@ fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_tok
         80_000,
         500,
     );
-    total_executed += pool_spl_6_9.run_randomized_parity_swaps(&mut rng, 250, 1_000, 40);
+    let (a, e, s) = pool_spl_6_9.run_randomized_parity_swaps(&mut rng, 250, 1_000, 40, "spl_6_9");
+    total_attempted += a;
+    total_executed += e;
+    total_skipped += s;
 
     // 2. Extreme mismatched decimals (0 vs 9): 200 randomized swaps.
     let mut pool_spl_0_9 = PoolHarness::create(
@@ -1057,7 +1143,10 @@ fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_tok
         100_000,
         1_000,
     );
-    total_executed += pool_spl_0_9.run_randomized_parity_swaps(&mut rng, 200, 10, 50);
+    let (a, e, s) = pool_spl_0_9.run_randomized_parity_swaps(&mut rng, 200, 10, 50, "spl_0_9");
+    total_attempted += a;
+    total_executed += e;
+    total_skipped += s;
 
     // 3. Token-2022 TransferFeeConfig (200 bps, cap 50_000_000) <-> SPL: 250 randomized swaps.
     let mut pool_t22_spl = PoolHarness::create(
@@ -1073,7 +1162,10 @@ fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_tok
         80_000,
         0,
     );
-    total_executed += pool_t22_spl.run_randomized_parity_swaps(&mut rng, 250, 2_000, 40);
+    let (a, e, s) = pool_t22_spl.run_randomized_parity_swaps(&mut rng, 250, 2_000, 40, "t22_spl");
+    total_attempted += a;
+    total_executed += e;
+    total_skipped += s;
 
     // 4. Token-2022 (350 bps, cap 25_000) <-> Token-2022 (150 bps, cap 100_000) mismatched decimals (2 vs 8): 250 swaps.
     let mut pool_t22_t22 = PoolHarness::create(
@@ -1089,7 +1181,10 @@ fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_tok
         100_000,
         1_000,
     );
-    total_executed += pool_t22_t22.run_randomized_parity_swaps(&mut rng, 250, 500, 40);
+    let (a, e, s) = pool_t22_t22.run_randomized_parity_swaps(&mut rng, 250, 500, 40, "t22_t22");
+    total_attempted += a;
+    total_executed += e;
+    total_skipped += s;
 
     // 5. 100% TransferFeeConfig (10_000 bps, cap 500) <-> InterestBearingConfig (raw principal): 100 swaps.
     let mut pool_100pct_ib = PoolHarness::create(
@@ -1105,13 +1200,19 @@ fn litesvm_1050_randomized_swaps_exact_1_unit_parity_across_spl_decimals_and_tok
         50_000,
         250,
     );
-    total_executed += pool_100pct_ib.run_randomized_parity_swaps(&mut rng, 100, 2_000, 50);
-    assert!(
-        total_executed >= 1_000,
-        "expected >= 1,000 executed parity swaps, got {total_executed}"
-    );
+    let (a, e, s) =
+        pool_100pct_ib.run_randomized_parity_swaps(&mut rng, 100, 2_000, 50, "t22_100pct_ib");
+    total_attempted += a;
+    total_executed += e;
+    total_skipped += s;
 
-    let _ = (pool_spl_6_9.prog_0, pool_spl_6_9.prog_1);
+    println!(
+        "[core parity][TOTAL] attempted={total_attempted} executed={total_executed} skipped={total_skipped}"
+    );
+    assert!(
+        total_executed >= 1_000 && total_executed == 1_050,
+        "expected exact 1,050 executed parity swaps (>= 1,000), got {total_executed} (attempted={total_attempted}, skipped={total_skipped})"
+    );
 }
 
 #[test]
@@ -1292,5 +1393,581 @@ fn litesvm_memo_transfer_trailing_account_parity() {
         read_pool_state,
         POOL_STATE_SIZE,
         BASE_ACCOUNT_LEN,
+    );
+}
+
+#[test]
+fn litesvm_unregistered_memo_transfer_normal_swap_path_parity() {
+    // Pool with BOTH sides Token-2022 TransferFeeConfig (150 bps & 200 bps) so 0->1 and 1->0
+    // both exercise MemoTransfer + TransferFeeConfig without calling `register_destination_account`.
+    let mut h = PoolHarness::create(
+        6,
+        6,
+        Some((150, 100_000_000)),
+        Some((200, 100_000_000)),
+        false,
+        50_000_000_000,
+        50_000_000_000,
+        2_500,
+        120_000,
+        80_000,
+        500,
+    );
+    assert_eq!(h.core.get_accounts_len(), 14);
+
+    let create_memo_t22_account = |svm: &mut LiteSVM, payer: &Keypair, mint: &Address| -> Address {
+        let kp = Keypair::new();
+        let space = 182 + 5;
+        let rent = svm.get_sysvar::<Rent>().minimum_balance(space);
+        send_tx(
+            svm,
+            payer,
+            &[&kp],
+            &[
+                create_account_ix(
+                    &payer.pubkey(),
+                    &kp.pubkey(),
+                    rent,
+                    space as u64,
+                    &TOKEN_2022_ID,
+                ),
+                ix_initialize_immutable_owner(&TOKEN_2022_ID, &kp.pubkey()),
+                ix_initialize_account3(&TOKEN_2022_ID, &kp.pubkey(), mint, &payer.pubkey()),
+                ix_t22_enable_memo_transfer(&kp.pubkey(), &payer.pubkey()),
+            ],
+        );
+        kp.pubkey()
+    };
+
+    // Unregistered MemoTransfer destinations for BOTH mint_0 and mint_1.
+    let memo_dst_0 = create_memo_t22_account(&mut h.svm, &h.payer, &h.mint_0);
+    let memo_dst_1 = create_memo_t22_account(&mut h.svm, &h.payer, &h.mint_1);
+
+    // (a) + (c): Unregistered MemoTransfer + TransferFeeConfig in 0->1 and 1->0, ExactIn and ExactOut,
+    // with zero extra transfer tax, 1-unit parity, and zero top-level memo instruction.
+    for (direction, src_mint, dst_mint, src_ata, dst_acc, swap_mode, amount) in [
+        (
+            "0->1 ExactIn",
+            h.mint_0,
+            h.mint_1,
+            h.user_0,
+            memo_dst_1,
+            BridgeSwapMode::ExactIn,
+            2_000_000u64,
+        ),
+        (
+            "0->1 ExactOut",
+            h.mint_0,
+            h.mint_1,
+            h.user_0,
+            memo_dst_1,
+            BridgeSwapMode::ExactOut,
+            1_000_000u64,
+        ),
+        (
+            "1->0 ExactIn",
+            h.mint_1,
+            h.mint_0,
+            h.user_1,
+            memo_dst_0,
+            BridgeSwapMode::ExactIn,
+            2_000_000u64,
+        ),
+        (
+            "1->0 ExactOut",
+            h.mint_1,
+            h.mint_0,
+            h.user_1,
+            memo_dst_0,
+            BridgeSwapMode::ExactOut,
+            1_000_000u64,
+        ),
+    ] {
+        snapshot_core_from_svm(&h.svm, &mut h.core);
+        let q = h
+            .core
+            .quote(&BridgeQuoteParams {
+                amount,
+                input_mint: src_mint.to_bytes(),
+                output_mint: dst_mint.to_bytes(),
+                swap_mode,
+                fee_mode: BridgeFeeMode::Normal,
+            })
+            .unwrap();
+        assert!(
+            q.outbound_transfer_fee > 0,
+            "{direction}: expected active TransferFeeConfig"
+        );
+
+        let metas = h
+            .core
+            .get_swap_and_account_metas(&BridgeSwapParams {
+                swap_mode,
+                in_amount: q.in_amount,
+                out_amount: if swap_mode == BridgeSwapMode::ExactOut {
+                    amount
+                } else {
+                    q.out_amount
+                },
+                source_mint: src_mint.to_bytes(),
+                destination_mint: dst_mint.to_bytes(),
+                source_token_account: src_ata.to_bytes(),
+                destination_token_account: dst_acc.to_bytes(),
+                token_transfer_authority: h.payer.pubkey().to_bytes(),
+                user: h.payer.pubkey().to_bytes(),
+                payer: h.payer.pubkey().to_bytes(),
+                referrer_token_account: None,
+                jupiter_program_id: [1u8; 32],
+                missing_dynamic_accounts_as_default: false,
+                destination_requires_memo: None,
+                referral_requires_memo: None,
+            })
+            .unwrap();
+        assert!(
+            metas.memo_program_appended,
+            "{direction}: expected memo_program_appended"
+        );
+        assert_eq!(
+            metas.account_metas.last().unwrap().pubkey,
+            SPL_MEMO_PROGRAM_ID
+        );
+        assert!(!metas.account_metas.last().unwrap().is_writable);
+
+        let ix = core_metas_to_instruction(&metas);
+        assert_eq!(
+            ix.program_id,
+            Address::new_from_array(UNIVERSAL_AMM_PROGRAM_ID)
+        );
+        let pre_src = read_token_amount(&h.svm, &src_ata);
+        let pre_dst = read_token_amount(&h.svm, &dst_acc);
+        // Single instruction in tx -> zero top-level spl_memo instruction.
+        send_tx(&mut h.svm, &h.payer, &[], &[ix]);
+        let post_src = read_token_amount(&h.svm, &src_ata);
+        let post_dst = read_token_amount(&h.svm, &dst_acc);
+        assert_eq!(
+            pre_src - post_src,
+            q.in_amount,
+            "{direction}: 1-unit IN parity"
+        );
+        assert_eq!(
+            post_dst - pre_dst,
+            q.out_amount,
+            "{direction}: 1-unit OUT parity"
+        );
+    }
+
+    // (b) Destination starting WITHOUT MemoTransfer, swapping, then enabling MemoTransfer
+    // on-chain WITHOUT refreshing adapter, and swapping again cleanly.
+    let mutable_owner = Keypair::new();
+    h.svm
+        .airdrop(&mutable_owner.pubkey(), 10_000_000_000)
+        .unwrap();
+    let mutable_ata = derive_ata(&mutable_owner.pubkey(), &TOKEN_2022_ID, &h.mint_1);
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[universal_amm_litesvm_tests::ix_create_ata(
+            &h.payer.pubkey(),
+            &mutable_owner.pubkey(),
+            &h.mint_1,
+            &TOKEN_2022_ID,
+        )],
+    );
+    assert!(!account_data_requires_incoming_memo(
+        &h.svm.get_account(&mutable_ata).unwrap().data
+    ));
+
+    snapshot_core_from_svm(&h.svm, &mut h.core);
+    let q_before = h
+        .core
+        .quote(&BridgeQuoteParams {
+            amount: 1_500_000,
+            input_mint: h.mint_0.to_bytes(),
+            output_mint: h.mint_1.to_bytes(),
+            swap_mode: BridgeSwapMode::ExactIn,
+            fee_mode: BridgeFeeMode::Normal,
+        })
+        .unwrap();
+    let metas_before = h
+        .core
+        .get_swap_and_account_metas(&BridgeSwapParams {
+            swap_mode: BridgeSwapMode::ExactIn,
+            in_amount: q_before.in_amount,
+            out_amount: q_before.out_amount,
+            source_mint: h.mint_0.to_bytes(),
+            destination_mint: h.mint_1.to_bytes(),
+            source_token_account: h.user_0.to_bytes(),
+            destination_token_account: mutable_ata.to_bytes(),
+            token_transfer_authority: h.payer.pubkey().to_bytes(),
+            user: h.payer.pubkey().to_bytes(),
+            payer: h.payer.pubkey().to_bytes(),
+            referrer_token_account: None,
+            jupiter_program_id: [1u8; 32],
+            missing_dynamic_accounts_as_default: false,
+            destination_requires_memo: None,
+            referral_requires_memo: None,
+        })
+        .unwrap();
+    let pre_mut_1 = read_token_amount(&h.svm, &mutable_ata);
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[core_metas_to_instruction(&metas_before)],
+    );
+    assert_eq!(
+        read_token_amount(&h.svm, &mutable_ata) - pre_mut_1,
+        q_before.out_amount
+    );
+
+    // Enable MemoTransfer on-chain via Reallocate + EnableRequiredMemoTransfers WITHOUT refreshing `h.core`!
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[&mutable_owner],
+        &[
+            ix_t22_reallocate_memo_transfer(
+                &mutable_ata,
+                &h.payer.pubkey(),
+                &mutable_owner.pubkey(),
+            ),
+            ix_t22_enable_memo_transfer(&mutable_ata, &mutable_owner.pubkey()),
+        ],
+    );
+    assert!(account_data_requires_incoming_memo(
+        &h.svm.get_account(&mutable_ata).unwrap().data
+    ));
+
+    // Quote/build second swap WITHOUT calling `update_from_accounts` or `register_destination_account`:
+    let q_after = h
+        .core
+        .quote(&BridgeQuoteParams {
+            amount: q_before.in_amount,
+            input_mint: h.mint_0.to_bytes(),
+            output_mint: h.mint_1.to_bytes(),
+            swap_mode: BridgeSwapMode::ExactIn,
+            fee_mode: BridgeFeeMode::Normal,
+        })
+        .unwrap();
+    let metas_after = h
+        .core
+        .get_swap_and_account_metas(&BridgeSwapParams {
+            swap_mode: BridgeSwapMode::ExactIn,
+            in_amount: q_after.in_amount,
+            out_amount: 1, // Reserves advanced on-chain by swap #1; min_out=1 tests clean MemoTransfer execution without refresh
+            source_mint: h.mint_0.to_bytes(),
+            destination_mint: h.mint_1.to_bytes(),
+            source_token_account: h.user_0.to_bytes(),
+            destination_token_account: mutable_ata.to_bytes(),
+            token_transfer_authority: h.payer.pubkey().to_bytes(),
+            user: h.payer.pubkey().to_bytes(),
+            payer: h.payer.pubkey().to_bytes(),
+            referrer_token_account: None,
+            jupiter_program_id: [1u8; 32],
+            missing_dynamic_accounts_as_default: false,
+            destination_requires_memo: None,
+            referral_requires_memo: None,
+        })
+        .unwrap();
+    assert!(metas_after.memo_program_appended);
+    let pre_mut_2 = read_token_amount(&h.svm, &mutable_ata);
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[core_metas_to_instruction(&metas_after)],
+    );
+    assert!(read_token_amount(&h.svm, &mutable_ata) > pre_mut_2);
+
+    // (d) Unregistered MemoTransfer referral ATA receiving referral fee cleanly when
+    // input is Token-2022 and destination is ordinary SPL (output_is_token_2022 == false).
+    let mut ref_pool = PoolHarness::create(
+        6,
+        6,
+        Some((150, 100_000_000)),
+        None,
+        false,
+        50_000_000_000,
+        50_000_000_000,
+        2_500,
+        120_000,
+        80_000,
+        500,
+    );
+    let (t22_in_mint, spl_out_mint, t22_src_ata, spl_dst_ata) = if ref_pool.prog_0 == TOKEN_2022_ID
+    {
+        (
+            ref_pool.mint_0,
+            ref_pool.mint_1,
+            ref_pool.user_0,
+            ref_pool.user_1,
+        )
+    } else {
+        (
+            ref_pool.mint_1,
+            ref_pool.mint_0,
+            ref_pool.user_1,
+            ref_pool.user_0,
+        )
+    };
+    let memo_ref_ata = create_memo_t22_account(&mut ref_pool.svm, &ref_pool.payer, &t22_in_mint);
+    snapshot_core_from_svm(&ref_pool.svm, &mut ref_pool.core);
+    let q_ref = ref_pool
+        .core
+        .quote(&BridgeQuoteParams {
+            amount: 5_000_000,
+            input_mint: t22_in_mint.to_bytes(),
+            output_mint: spl_out_mint.to_bytes(),
+            swap_mode: BridgeSwapMode::ExactIn,
+            fee_mode: BridgeFeeMode::Normal,
+        })
+        .unwrap();
+    let metas_ref = ref_pool
+        .core
+        .get_swap_and_account_metas(&BridgeSwapParams {
+            swap_mode: BridgeSwapMode::ExactIn,
+            in_amount: q_ref.in_amount,
+            out_amount: q_ref.out_amount,
+            source_mint: t22_in_mint.to_bytes(),
+            destination_mint: spl_out_mint.to_bytes(),
+            source_token_account: t22_src_ata.to_bytes(),
+            destination_token_account: spl_dst_ata.to_bytes(),
+            token_transfer_authority: ref_pool.payer.pubkey().to_bytes(),
+            user: ref_pool.payer.pubkey().to_bytes(),
+            payer: ref_pool.payer.pubkey().to_bytes(),
+            referrer_token_account: Some(memo_ref_ata.to_bytes()),
+            jupiter_program_id: [1u8; 32],
+            missing_dynamic_accounts_as_default: false,
+            destination_requires_memo: None,
+            referral_requires_memo: None,
+        })
+        .unwrap();
+    // Output is SPL (no memo needed for dest), yet referral is Token-2022 so memo MUST be appended!
+    assert!(metas_ref.memo_program_appended);
+    assert_eq!(metas_ref.account_metas.len(), 15); // 13 fixed + 1 referral + 1 SPL_MEMO_PROGRAM_ID
+    assert_eq!(metas_ref.account_metas[13].pubkey, memo_ref_ata.to_bytes());
+    assert_eq!(metas_ref.account_metas[14].pubkey, SPL_MEMO_PROGRAM_ID);
+
+    let pre_ref_bal = read_token_amount(&ref_pool.svm, &memo_ref_ata);
+    let pre_dst_bal = read_token_amount(&ref_pool.svm, &spl_dst_ata);
+    send_tx(
+        &mut ref_pool.svm,
+        &ref_pool.payer,
+        &[],
+        &[core_metas_to_instruction(&metas_ref)],
+    );
+    let post_ref_bal = read_token_amount(&ref_pool.svm, &memo_ref_ata);
+    let post_dst_bal = read_token_amount(&ref_pool.svm, &spl_dst_ata);
+    assert!(
+        post_ref_bal > pre_ref_bal,
+        "unregistered MemoTransfer referral ATA must receive referral fee"
+    );
+    assert_eq!(post_dst_bal - pre_dst_bal, q_ref.out_amount);
+}
+
+#[test]
+fn snapshot_readiness_gate_fail_closed_invalidation_and_litesvm_epoch_transition() {
+    let mut h = PoolHarness::create(
+        6,
+        6,
+        Some((100, 50_000_000)),
+        None,
+        false,
+        50_000_000_000,
+        50_000_000_000,
+        2_500,
+        120_000,
+        80_000,
+        500,
+    );
+    let (t22_mint, spl_mint, src_ata, dst_ata) = if h.prog_0 == TOKEN_2022_ID {
+        (h.mint_0, h.mint_1, h.user_0, h.user_1)
+    } else {
+        (h.mint_1, h.mint_0, h.user_1, h.user_0)
+    };
+
+    // 1. Fresh taxed pool BEFORE `update_from_accounts` must fail closed.
+    let svm_clock = h.svm.get_sysvar::<Clock>();
+    let clock_ref = BridgeClockRef::from_values(
+        svm_clock.slot,
+        svm_clock.epoch_start_timestamp,
+        svm_clock.epoch,
+        svm_clock.leader_schedule_epoch,
+        svm_clock.unix_timestamp,
+    );
+    let pool_acc = h.svm.get_account(&h.pool_state).unwrap();
+    let mut core = UniversalAmmCore::from_keyed_account(
+        h.pool_state.to_bytes(),
+        &pool_acc.data,
+        pool_acc.owner.as_array(),
+        clock_ref.clone(),
+    )
+    .unwrap();
+    assert!(!core.is_active());
+    let quote_params = BridgeQuoteParams {
+        amount: 1_000_000,
+        input_mint: t22_mint.to_bytes(),
+        output_mint: spl_mint.to_bytes(),
+        swap_mode: BridgeSwapMode::ExactIn,
+        fee_mode: BridgeFeeMode::Normal,
+    };
+    let swap_params = BridgeSwapParams {
+        swap_mode: BridgeSwapMode::ExactIn,
+        in_amount: 1_000_000,
+        out_amount: 1,
+        source_mint: t22_mint.to_bytes(),
+        destination_mint: spl_mint.to_bytes(),
+        source_token_account: src_ata.to_bytes(),
+        destination_token_account: dst_ata.to_bytes(),
+        token_transfer_authority: h.payer.pubkey().to_bytes(),
+        user: h.payer.pubkey().to_bytes(),
+        payer: h.payer.pubkey().to_bytes(),
+        referrer_token_account: None,
+        jupiter_program_id: [1u8; 32],
+        missing_dynamic_accounts_as_default: false,
+        destination_requires_memo: None,
+        referral_requires_memo: None,
+    };
+    assert!(matches!(
+        core.quote(&quote_params),
+        Err(UniversalAmmError::PoolInactive(_))
+    ));
+    assert!(matches!(
+        core.get_swap_and_account_metas(&swap_params),
+        Err(UniversalAmmError::PoolInactive(_))
+    ));
+
+    // 2. Valid update -> active and quote succeeds.
+    snapshot_core_from_svm(&h.svm, &mut core);
+    assert!(core.is_active());
+    assert!(core.quote(&quote_params).is_ok());
+
+    // 3. Failed refresh (missing mint account) -> invalidates stale cached state!
+    let t22_key = t22_mint.to_bytes();
+    let keys = core.get_accounts_to_update();
+    let partial: Vec<(RawKey, Account)> = keys
+        .iter()
+        .filter(|k| *k != &t22_key)
+        .filter_map(|k| {
+            let addr = Address::new_from_array(*k);
+            h.svm.get_account(&addr).map(|acc| (*k, acc))
+        })
+        .collect();
+    assert!(matches!(
+        core.update_from_accounts(svm_lookup(&partial)),
+        Err(UniversalAmmError::MissingAccount(_))
+    ));
+    assert!(!core.is_active());
+    assert!(matches!(
+        core.quote(&quote_params),
+        Err(UniversalAmmError::PoolInactive(_))
+    ));
+    assert!(matches!(
+        core.get_swap_and_account_metas(&swap_params),
+        Err(UniversalAmmError::PoolInactive(_))
+    ));
+
+    // 4. Malformed mint data also leaves snapshot_ready == false; valid update recovers cleanly.
+    let mut corrupted: Vec<(RawKey, Account)> = keys
+        .iter()
+        .filter_map(|k| {
+            let addr = Address::new_from_array(*k);
+            h.svm.get_account(&addr).map(|acc| (*k, acc))
+        })
+        .collect();
+    for (k, acc) in &mut corrupted {
+        if k == &t22_key {
+            acc.data.truncate(10);
+        }
+    }
+    assert!(core.update_from_accounts(svm_lookup(&corrupted)).is_err());
+    assert!(!core.is_active());
+
+    snapshot_core_from_svm(&h.svm, &mut core);
+    assert!(core.is_active());
+    assert!(core.quote(&quote_params).is_ok());
+
+    // 5. Schedule SetTransferFee on Token-2022 mint (older=100 bps, newer=400 bps at epoch+2),
+    // refresh once at current epoch, verify LiteSVM 1-unit parity in current epoch, then advance
+    // ClockRef + LiteSVM Clock to epoch+2 WITHOUT calling update() and verify 1-unit parity!
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[ix_t22_set_transfer_fee(
+            &t22_mint,
+            &h.payer.pubkey(),
+            400,
+            100_000_000,
+        )],
+    );
+    snapshot_core_from_svm(&h.svm, &mut core);
+
+    let q_old = core.quote(&quote_params).unwrap();
+    assert_eq!(q_old.inbound_transfer_fee, 10_000); // 100 bps of 1_000_000
+    let metas_old = core
+        .get_swap_and_account_metas(&BridgeSwapParams {
+            in_amount: q_old.in_amount,
+            out_amount: q_old.out_amount,
+            ..swap_params.clone()
+        })
+        .unwrap();
+    let pre_src_1 = read_token_amount(&h.svm, &src_ata);
+    let pre_dst_1 = read_token_amount(&h.svm, &dst_ata);
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[core_metas_to_instruction(&metas_old)],
+    );
+    assert_eq!(
+        pre_src_1 - read_token_amount(&h.svm, &src_ata),
+        q_old.in_amount
+    );
+    assert_eq!(
+        read_token_amount(&h.svm, &dst_ata) - pre_dst_1,
+        q_old.out_amount
+    );
+
+    // Refresh reserves at current epoch before advancing epoch, then advance ClockRef ONLY.
+    snapshot_core_from_svm(&h.svm, &mut core);
+    let mut next_clock = h.svm.get_sysvar::<Clock>();
+    next_clock.epoch += 2;
+    next_clock.slot += 100;
+    next_clock.unix_timestamp += 1_000;
+    h.svm.set_sysvar(&next_clock);
+    clock_ref.update_values(
+        next_clock.slot,
+        next_clock.epoch_start_timestamp,
+        next_clock.epoch,
+        next_clock.leader_schedule_epoch,
+        next_clock.unix_timestamp,
+    );
+
+    let q_new = core.quote(&quote_params).unwrap();
+    assert_eq!(q_new.inbound_transfer_fee, 40_000); // 400 bps of 1_000_000
+    let metas_new = core
+        .get_swap_and_account_metas(&BridgeSwapParams {
+            in_amount: q_new.in_amount,
+            out_amount: q_new.out_amount,
+            ..swap_params
+        })
+        .unwrap();
+    let pre_src_2 = read_token_amount(&h.svm, &src_ata);
+    let pre_dst_2 = read_token_amount(&h.svm, &dst_ata);
+    send_tx(
+        &mut h.svm,
+        &h.payer,
+        &[],
+        &[core_metas_to_instruction(&metas_new)],
+    );
+    assert_eq!(
+        pre_src_2 - read_token_amount(&h.svm, &src_ata),
+        q_new.in_amount
+    );
+    assert_eq!(
+        read_token_amount(&h.svm, &dst_ata) - pre_dst_2,
+        q_new.out_amount
     );
 }

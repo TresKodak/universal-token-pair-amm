@@ -7,7 +7,12 @@
 //! - **Zero network calls** inside `Amm` (`update()` parses accounts; `quote()` executes pure
 //!   `amm-math` using `ClockRef`).
 //! - **Overrides**: `supports_exact_out() -> true`, `has_dynamic_accounts()`,
-//!   `get_accounts_len() -> 13` (plus dynamic hook accounts if present), and `is_active()`.
+//!   `get_accounts_len() -> 13` (`14` when either mint is Token-2022, plus dynamic hook accounts),
+//!   and `is_active()` (fails closed prior to `update()` or on failed refresh).
+//! - **Fail-Closed `Amm::get_swap_and_account_metas`**: Stock crates.io
+//!   `jupiter-amm-interface = "=0.6.1"` has a closed `Swap` enum lacking `Swap::UniversalPair`,
+//!   so `Amm::get_swap_and_account_metas` fails closed until `TRE-40` upstream onboarding lands;
+//!   direct builders call `UniversalPairAmm::get_universal_swap_instruction`.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +25,7 @@ use jupiter_amm::{
     UniversalAmmCore, SPL_MEMO_PROGRAM_ID,
 };
 use jupiter_amm_interface::{
-    AccountMap, Amm, AmmContext, ClockRef, FeeMode, KeyedAccount, Quote, QuoteParams, Swap,
+    AccountMap, Amm, AmmContext, ClockRef, FeeMode, KeyedAccount, Quote, QuoteParams,
     SwapAndAccountMetas, SwapMode, SwapParams,
 };
 use rust_decimal::Decimal;
@@ -200,22 +205,15 @@ impl Amm for UniversalPairAmm {
         })
     }
 
-    fn get_swap_and_account_metas(&self, swap_params: &SwapParams) -> Result<SwapAndAccountMetas> {
-        let bridge_params = to_bridge_swap_params(swap_params, None, None);
-        let res = self
-            .core
-            .get_swap_and_account_metas(&bridge_params)
-            .map_err(|e| anyhow!(e))?;
-
-        // Note: crates.io `jupiter-amm-interface = 0.6.1` defines a closed `Swap` enum;
-        // upstream onboarding PR (`TRE-40`) adds `Swap::UniversalPair` in Jupiter's fork.
-        // Here we return `Swap::RaydiumCP` as the crates.io 0.6.1 CPMM placeholder alongside
-        // the exact 13+ Universal Pair `account_metas` (and `get_universal_swap_instruction`
-        // yields the direct executable `Instruction` with `SwapBaseInIx`/`SwapBaseOutIx`).
-        Ok(SwapAndAccountMetas {
-            swap: Swap::RaydiumCP,
-            account_metas: res.account_metas.iter().map(to_v2_account_meta).collect(),
-        })
+    fn get_swap_and_account_metas(&self, _swap_params: &SwapParams) -> Result<SwapAndAccountMetas> {
+        // Fail closed on stock crates.io `jupiter-amm-interface = "=0.6.1"`: its closed `Swap`
+        // enum has no `Swap::UniversalPair` variant and MUST NOT emit a `Swap::RaydiumCP`
+        // placeholder. Live Jupiter Metis/Ultra routing awaits the `TRE-40` upstream partner
+        // onboarding PR in `jup-ag/jupiter-amm-interface` adding `Swap::UniversalPair`.
+        // Direct integrators should call `UniversalPairAmm::get_universal_swap_instruction`.
+        Err(anyhow!(
+            "stock jupiter-amm-interface = 0.6.1 lacks Swap::UniversalPair; live Jupiter routing awaits TRE-40 partner onboarding (use UniversalPairAmm::get_universal_swap_instruction)"
+        ))
     }
 
     fn has_dynamic_accounts(&self) -> bool {

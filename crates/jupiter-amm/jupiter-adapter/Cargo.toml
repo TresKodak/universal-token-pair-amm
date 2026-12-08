@@ -7,7 +7,7 @@ name = "universal-pair-jupiter-adapter"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/universal-pair/pair"
+repository = "https://github.com/TresKodak/universal-token-pair-amm"
 rust-version = "1.93"
 publish = false
 description = "Isolated forkable jupiter-amm-interface v0.6.1 adapter wrapping SDK-agnostic UniversalAmmCore"
@@ -15,7 +15,7 @@ description = "Isolated forkable jupiter-amm-interface v0.6.1 adapter wrapping S
 [dependencies]
 amm-abi = { path = "../../amm-abi" }
 amm-math = { path = "../../amm-math" }
-anyhow = "=1.0.102"
+anyhow = "=1.0.105"
 jupiter-amm = { path = ".." }
 jupiter-amm-interface = "=0.6.1"
 rust_decimal = "=1.37.1"
